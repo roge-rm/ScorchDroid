@@ -1,15 +1,10 @@
 # ScorchDroid
 
-ScorchDroid is an Android port of [Scorched3D](https://www.scorched3d.co.uk/), the 3D artillery game, based on the classic Scorched Earth. 
-It uses [bberberov/scorched3d](https://github.com/bberberov/scorched3d) as an upstream source (you'll see upstream referred to constantly) and even boasts cross-compatability with it, at least currently.
+ScorchDroid is an Android port of [Scorched3D](https://www.scorched3d.co.uk/), the 3D artillery game based on Scorched Earth. It uses [bberberov/scorched3d](https://github.com/bberberov/scorched3d), with new menus and touch controls. It needs Android 8.0 or newer.
 
-The entire game engine was ported over from Scorched3D so it plays the same as the original game. The UI has been totally redone but the graphics are *mostly* the same. The controls have been adapted to work on a touch screen, with sliders and touch buttons to provide the controls the keyboard used to.
+Aim with sliders, fire, buy weapons and try to knock the other tanks off the map. Play against bots, host a game for friends or join a desktop Scorched3D server running version 44.3. Phones can connect over Wi-Fi, a hotspot, Wi-Fi Direct or Bluetooth.
 
-Effort has been made to bring every feature from the desktop game to the mobile port, from graphics to audio to network play. Additional network options have been added, allowing you to play over Bluetooth or Ad-Hoc WIFI networks on top of regular WLAN play.
-
-Requires Android 8.0 or higher.
-
-Questions, bug reports, suggestions, looking for people to play with? Check out the #scorchdroid channel **[on my discord](https://discord.gg/9Wun47jGC6)**.
+Let me know what works and what doesn't in #scorchdroid [on my discord](https://discord.gg/9Wun47jGC6), or open an issue here.
 
 Enjoy!
 Dan
@@ -20,16 +15,9 @@ Dan
 
 ## Features
 
-- The real Scorched3D game engine, not a remake. Weapons, accessories, terrain destruction, wind,
-  shields, parachutes, tank movement and the bots all work exactly like they do on desktop.
-- The graphics are rebuilt to match the original as closely as possible. That includes the
-  landscape and its textures, the ocean with waves that grow with the wind and reflect the whole
-  scene, sun shadows, the sky with its clouds, stars and fog, the tank, ship and scenery models,
-  trees, and rain and snow on the maps that have them.
-- Weapon effects use Scorched3D's particle textures and animations, so explosions, napalm, lasers,
-  lightning, shield hits, smoke, mushroom clouds and the rest look like they should.
-- Sound and music are from Scorched3D and mixed the same way it does it, along with the turn
-  countdown and the turret servo sound.
+- Scorched3D's engine, with its weapons, defences, terrain damage, wind, parachutes, tank movement and bots.
+- Landscapes, waves, reflections, shadows, clouds, stars, fog, trees, rain and snow, drawn with a new renderer using the original models and textures.
+- Scorched3D's sound, music and weapon effects, including the turn countdown and turret servo.
 - Touch controls: drag to move the camera, pinch to zoom, tap to aim, plus sliders for angle,
   elevation and power. One big bar fires your shot (tap) and picks your weapon (hold), and it turns
   red once your shot is in.
@@ -37,14 +25,11 @@ Dan
 - Multiplayer over Wi-Fi, a hotspot, Wi-Fi Direct or Bluetooth, and games are found automatically.
   Wi-Fi Direct and Bluetooth don't need a router or internet, so two phones side by side can play
   anywhere. Single player games don't broadcast anything.
-- You can also join a **desktop Scorched3D server** and play with people on PC, just enter the
-  server's address under Join Game. This works because the port uses Scorched3D's own network code
-  and data unchanged, and it only holds as long as both sides are on the same version (44.3 /
-  "ew"). `host_tests` checks both so I'll know if it ever breaks.
+- Join desktop Scorched3D servers by entering their address under Join Game. Both sides need version 44.3, network version "ew". The host tests check compatibility.
 - In-game chat and a live score table with avatars, tank colours and team totals.
 - Admin controls for the host: kick, ban, mute, slap, take money, kill, start a new game or clear
   the map.
-- A **dedicated server** you can run on a spare machine with `docker compose up`, with a web page
+- A dedicated server you can run on a spare machine with `docker compose up`, with a web page
   to manage its settings, players, chat and log. Phones on the same network find it on their own.
   See [dedicated-server/README.md](dedicated-server/README.md).
 - The full shop with weapons and defences, plus giving money to other players.
@@ -110,23 +95,9 @@ are kept in the browser, and so are saved games. A browser can join a game but c
 
 ## Dedicated server
 
-If you want a game that's always up you can run a **dedicated server** on a spare machine. It's
-the same engine without the graphics and sound, so both ScorchDroid and desktop Scorched3D 44.3
-players can connect to it. It comes with a web admin page where you can change any setting, manage
-players (kick, ban, mute etc.), watch the log and chat, and restart the server. Phones on the same
-network will find it on their own, and browsers can play on it from the same web page.
+Run a server with a browser admin page for settings, players, chat and logs. ScorchDroid, desktop Scorched3D 44.3 and browser players can join. Phones on the same network find it automatically.
 
-It runs as two containers and you don't need to clone anything, the compose file builds straight
-from this repo:
-
-```bash
-curl -O https://raw.githubusercontent.com/roge-rm/ScorchDroid/master/dedicated-server/docker-compose.yml
-echo 'ADMIN_PASSWORD=pick-something' > .env
-docker compose up -d --build
-```
-
-Setup, config, mods and backups are covered in **[dedicated-server/README.md](dedicated-server/README.md)**.
-If you're curious how it's built, see [docs/dedicated-server.md](docs/dedicated-server.md).
+See [dedicated-server/README.md](dedicated-server/README.md) for setup, mods, updates and backups, and [docs/dedicated-server.md](docs/dedicated-server.md) for the control protocol and build details.
 
 ## Requirements
 
@@ -140,7 +111,7 @@ If you're curious how it's built, see [docs/dedicated-server.md](docs/dedicated-
 git clone --recurse-submodules https://github.com/roge-rm/ScorchDroid.git
 ```
 
-## Building & testing
+## Building and testing
 
 ```
 ./gradlew installDebug                          # build and install the debug APK
@@ -152,7 +123,7 @@ Upstream's `data/` folder (weapons, maps, models, language files) gets bundled f
 at build time and extracted to the phone's storage on first run, since upstream reads its files
 with plain `fopen()`.
 
-Game logic is tested on the computer instead of the emulator:
+Run the game logic tests on the computer:
 
 ```
 cd host-tests/build && cmake .. && make && ./host_tests
@@ -175,8 +146,7 @@ Or as the two containers, which is how it's meant to be run: `cp .env.example .e
 
 ## Architecture
 
-- `third_party/scorched3d/` - upstream, as a submodule pinned to a specific commit. **Never edited
-  directly.**
+- `third_party/scorched3d/` - upstream, as a submodule pinned to a specific commit. Apply changes through the patches below.
 - `patches/scorched3d/` - the twenty-three patches applied to upstream on every build, and the
   record of every change made to it. Most of them just add small hooks so the port can do its own
   drawing and sound. None of them change how the game plays.
@@ -205,14 +175,11 @@ Or as the two containers, which is how it's meant to be run: `cp .env.example .e
   browser game and relays browsers to the server over a WebSocket.
 - `docker/`, `docker-compose.yml` - the two images and how they run together.
 
-Two things worth knowing before digging into the renderer, because both have caused bugs: the
-engine's fire angle goes **counter-clockwise** while wind and sun directions are clockwise compass
-angles, and engine coordinates `(x, y, height)` map to world `(x, height, mapHeight - y)`.
+The engine's fire angle runs counter-clockwise. Wind and sun use clockwise compass angles. Engine coordinates `(x, y, height)` map to world `(x, height, mapHeight - y)`.
 
 ## Discussion and support
 
-Questions, ideas, bug reports, looking for someone to play with?<br>
-Check out the #scorchdroid channel **[on my discord](https://discord.gg/9Wun47jGC6)**.
+Ask questions, report bugs or find players in #scorchdroid [on my discord](https://discord.gg/9Wun47jGC6).
 
 ## Attribution
 
@@ -222,7 +189,7 @@ Check out the #scorchdroid channel **[on my discord](https://discord.gg/9Wun47jG
 - The game's data files, models, textures and sounds are all from Scorched3D, unmodified.
 - Ported to Android, with a new OpenGL ES 3 renderer and UI, by Dan Hunke.
 
-## License
+## Licence
 
 GNU General Public License v2 (or later), same as Scorched3D. See [LICENSE](LICENSE).
 
