@@ -59,7 +59,7 @@ page and sideload it.
 
 ## Playing in a browser
 
-You can play it in a browser too, at [hunke.ws/fdroid/play/scorchdroid](https://hunke.ws/fdroid/play/scorchdroid/).
+You can play it in a browser too, at [play.hunke.ws/scorchdroid](https://play.hunke.ws/scorchdroid/).
 It's the same game with the same menus. Play solo against bots, or join a server where browser
 players and phone players end up in the same game.
 
