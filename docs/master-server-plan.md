@@ -102,7 +102,13 @@ web-admin 5). Step 0 also added patch 0029: a login from 127.0.0.1 no
 longer gets admin without a password, since the browser relay connects
 from there.
 
-Still open: `ModFiles::importModFiles` ignores read errors (fix before any
+Live on play.hunke.ws since 2026-12-06 (see server-directory/README.md).
+The client is a Browse Servers screen with game stats, not rows in the
+Join dialog.
+
+Still open: the client always sends an empty join password
+(`ClientContext.cpp:253`), so locked servers can't be joined from the port
+yet, on the LAN or from the list. `ModFiles::importModFiles` ignores read errors (fix before any
 mod download); the 3-try admin kick resets on reconnect; shots aren't
 checked against inventory (upstream rule, left alone).
 
@@ -112,3 +118,5 @@ Before release:
   the browser build's link.
 - The web-admin dashboard's "Public list" line seen in a running container.
 - Desktop 44.3 client still joins a patched dedicated server.
+- Browse Servers layout on a phone in both orientations and in the browser,
+  and the browser's Open tab not blocked as a popup.
