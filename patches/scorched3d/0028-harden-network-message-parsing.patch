@@ -1,0 +1,659 @@
+From: ScorchDroid <noreply@example.com>
+Subject: [PATCH] harden network message parsing
+
+Malformed input from a server or a client now fails the read, so the
+connection is dropped, instead of reading past the end, allocating what
+the sender asks for, or aborting. Well-formed messages read exactly as
+before, so the wire format stays that of desktop Scorched3D 44.3.
+
+- NetBuffer: a string read stops at the end of the buffer, a nested
+  buffer's size is checked against the bytes left before it is allocated,
+  and a payload that does not inflate fails, keeping only the bytes zlib
+  wrote.
+- ComsMessageHandler: an empty message or a failed uncompress stops there.
+- ComsSimulateMessage: only classes that are SimActions are accepted, the
+  action count is checked against the bytes left, and the actions read so
+  far are freed on failure (clearActions). LoadLevel's replay frees its
+  messages the same way, and a tank id that belongs to another target fails.
+- LandscapeDefinitionCache: an unknown landscape from a server fails the
+  load (generateMaps returns false) instead of aborting, and names with
+  "..", a leading "/" or a backslash are refused. The server's own
+  landscapes still stop it, as they are its config.
+- Ids looked up from the network: a non-weapon fired as a shot, a missing
+  shield or parachute in a defense message, a non-shield or non-parachute
+  sent as the current one, a team past 4, a tank state outside the enum and
+  a duplicate tank id are refused rather than cast or aborted on.
+- Server handlers: ComsHaveModFilesMessage checks its reads, a tank change
+  icon is size-checked before allocating, a tank change is only accepted
+  for the client's own tank, and an unknown tank type, team or model no
+  longer leaves getRandomModel with nothing to pick. Sync check messages no
+  longer leak, and a chat line naming another player's tank as its sender
+  is given the client's own.
+- Avatars: the PNG header must say 32x32 before anything is decoded, and a
+  short PNG reads zeros past its end.
+
+---
+diff --git a/src/common/coms/ComsHaveModFilesMessage.cpp b/src/common/coms/ComsHaveModFilesMessage.cpp
+index fef5f5e7..8436a2cd 100644
+--- a/src/common/coms/ComsHaveModFilesMessage.cpp
++++ b/src/common/coms/ComsHaveModFilesMessage.cpp
+@@ -55,9 +55,9 @@ bool ComsHaveModFilesMessage::readMessage(NetBufferReader &reader)
+ 	for (int i=0; i<fileSize; i++)
+ 	{
+ 		ModIdentifierEntry entry;
+-		reader.getFromBuffer(entry.fileName);
+-		reader.getFromBuffer(entry.length);
+-		reader.getFromBuffer(entry.crc);
++		if (!reader.getFromBuffer(entry.fileName)) return false;
++		if (!reader.getFromBuffer(entry.length)) return false;
++		if (!reader.getFromBuffer(entry.crc)) return false;
+ 		files_.push_back(entry);
+ 	}
+ 	return true;
+diff --git a/src/common/coms/ComsLoadLevelMessage.cpp b/src/common/coms/ComsLoadLevelMessage.cpp
+index a9c03977..fa006c53 100644
+--- a/src/common/coms/ComsLoadLevelMessage.cpp
++++ b/src/common/coms/ComsLoadLevelMessage.cpp
+@@ -166,6 +166,11 @@ bool ComsLoadLevelMessage::loadTanks(ScorchedContext &context)
+ 		usedTargetIds.insert(playerId);
+ 
+ 		Tank *tank = context.getTargetContainer().getTankById(playerId);
++		if (!tank && context.getTargetContainer().getTargetById(playerId))
++		{
++			// The id belongs to a target that is not a tank.
++			return false;
++		}
+ 		if (!tank)
+ 		{
+ 			tank = new Tank(
+@@ -241,7 +246,18 @@ bool ComsLoadLevelMessage::getSimulations(std::list<ComsSimulateMessage *> &simu
+ 	while (reader.getBufferSize() - reader.getReadSize() > 0)
+ 	{
+ 		ComsSimulateMessage *message = new ComsSimulateMessage();
+-		if (!message->readMessage(reader)) return false;
++		if (!message->readMessage(reader))
++		{
++			// A bad replay frees every message and action read so far.
++			delete message;
++			while (!simulateMessages.empty())
++			{
++				simulateMessages.front()->clearActions();
++				delete simulateMessages.front();
++				simulateMessages.pop_front();
++			}
++			return false;
++		}
+ 		simulateMessages.push_back(message);
+ 	}
+ 
+diff --git a/src/common/coms/ComsMessageHandler.cpp b/src/common/coms/ComsMessageHandler.cpp
+index fa4bb200..d321e4ab 100644
+--- a/src/common/coms/ComsMessageHandler.cpp
++++ b/src/common/coms/ComsMessageHandler.cpp
+@@ -127,6 +127,7 @@ void ComsMessageHandler::processMessage(NetMessage &message,
+ 		if (connectionHandler_)
+ 			connectionHandler_->clientError(message,
+ 				S3D::formatStringBuffer("Failed to get %s message compression state", sendRecv));
++		return;
+ 	}
+ 
+ 	// Check if the buffer is sent compressed
+@@ -139,6 +140,7 @@ void ComsMessageHandler::processMessage(NetMessage &message,
+ 			if (connectionHandler_)
+ 				connectionHandler_->clientError(message,
+ 					S3D::formatStringBuffer("Failed to uncompress %s message", sendRecv));
++			return;
+ 		}
+ 	}
+ 	NetBufferReader reader(message.getBuffer());
+diff --git a/src/common/coms/ComsSimulateMessage.cpp b/src/common/coms/ComsSimulateMessage.cpp
+index 25782111..9ad50aec 100644
+--- a/src/common/coms/ComsSimulateMessage.cpp
++++ b/src/common/coms/ComsSimulateMessage.cpp
+@@ -65,15 +65,46 @@ bool ComsSimulateMessage::readMessage(NetBufferReader &reader)
+ 	if (!reader.getFromBuffer(serverTime_)) return false;
+ 	unsigned int actionCount = 0;
+ 	if (!reader.getFromBuffer(actionCount)) return false;
++
++	// Each action takes at least one byte, so a count past the bytes left
++	// is malformed.
++	if (actionCount > reader.getBufferSize() - reader.getReadSize()) return false;
+ 	for (unsigned int a=0; a<actionCount; a++)
+ 	{
+ 		std::string actionName;
+-		if (!reader.getFromBuffer(actionName)) return false;
+-		SimAction *action = (SimAction *) MetaClassRegistration::
++		if (!reader.getFromBuffer(actionName))
++		{
++			clearActions();
++			return false;
++		}
++
++		// The sender names the class, so only accept one that really is a
++		// SimAction.
++		MetaClass *metaClass = MetaClassRegistration::
+ 			getNewClass(actionName.c_str());
+-		if (!action) return false;
+-		if (!action->readMessage(reader)) return false;
++		SimAction *action = dynamic_cast<SimAction *>(metaClass);
++		if (!action)
++		{
++			delete metaClass;
++			clearActions();
++			return false;
++		}
++		if (!action->readMessage(reader))
++		{
++			delete action;
++			clearActions();
++			return false;
++		}
+ 		actions_.push_back(action);		
+ 	}
+ 	return true;
+ }
++
++void ComsSimulateMessage::clearActions()
++{
++	while (!actions_.empty())
++	{
++		delete actions_.front();
++		actions_.pop_front();
++	}
++}
+diff --git a/src/common/coms/ComsSimulateMessage.hpp b/src/common/coms/ComsSimulateMessage.hpp
+index fbfd2baa..03701242 100644
+--- a/src/common/coms/ComsSimulateMessage.hpp
++++ b/src/common/coms/ComsSimulateMessage.hpp
+@@ -38,6 +38,9 @@ public:
+ 	virtual bool writeMessage( NetBuffer& buffer );
+ 	virtual bool readMessage( NetBufferReader& reader );
+ 
++	// Deletes the actions, for a message whose actions were never handed on.
++	void clearActions();
++
+ 	// clang-format off
+ 	// uncrustify off
+ 	fixed&                   getEventTime()  { return eventTime_; }
+diff --git a/src/common/coms/ComsTankChangeMessage.cpp b/src/common/coms/ComsTankChangeMessage.cpp
+index b9c184b0..0eb64b9a 100644
+--- a/src/common/coms/ComsTankChangeMessage.cpp
++++ b/src/common/coms/ComsTankChangeMessage.cpp
+@@ -106,6 +106,8 @@ bool ComsTankChangeMessage::readMessage(NetBufferReader &reader)
+ 	if (used > 0)
+ 	{
+ 		if (!reader.getFromBuffer(playerIconName_)) return false;
++		// The icon must fit in what is left before anything is allocated.
++		if (used > reader.getBufferSize() - reader.getReadSize()) return false;
+ 		playerIcon_.allocate(used);
+ 		playerIcon_.setBufferUsed(used);
+ 		if (!reader.getDataFromBuffer(playerIcon_.getBuffer(), 
+diff --git a/src/common/image/ImagePngFactory.cpp b/src/common/image/ImagePngFactory.cpp
+index 362ef1e5..614cf2e7 100644
+--- a/src/common/image/ImagePngFactory.cpp
++++ b/src/common/image/ImagePngFactory.cpp
+@@ -80,6 +80,13 @@ static void user_read_fn(png_structp png_ptr, png_bytep data, png_size_t length)
+ 	int length_left = MIN(length, read_io_ptr->buffer.getBufferUsed() - read_io_ptr->position);
+ 	memcpy(data, &read_io_ptr->buffer.getBuffer()[read_io_ptr->position], length_left);
+ 	read_io_ptr->position += length_left;
++
++	// Past the end of the data reads as zeros rather than whatever was in
++	// libpng's buffer, so a short file fails as a bad chunk.
++	if ((png_size_t) length_left < length)
++	{
++		memset(data + length_left, 0, length - length_left);
++	}
+ }
+ 
+ // CODE TAKEN FROM PNG SUPPLIED example.c
+diff --git a/src/common/landscapedef/LandscapeDefinitionCache.cpp b/src/common/landscapedef/LandscapeDefinitionCache.cpp
+index 108c80eb..e23fd779 100644
+--- a/src/common/landscapedef/LandscapeDefinitionCache.cpp
++++ b/src/common/landscapedef/LandscapeDefinitionCache.cpp
+@@ -22,7 +22,9 @@
+ #include <landscapedef/LandscapeDefinition.hpp>
+ #include <landscapedef/LandscapeDefinitions.hpp>
+ #include <engine/ScorchedContext.hpp>
++#include <common/Logger.hpp>
+ #include <limits.h>
++#include <string.h>
+ 
+ LandscapeDefinitionCache::LandscapeDefinitionCache() : cachedTex_( nullptr ), cachedDefn_( nullptr ) {}
+ 
+@@ -31,17 +33,48 @@ LandscapeDefinitionCache::~LandscapeDefinitionCache()
+ {
+ }
+ 
+-void LandscapeDefinitionCache::setDefinition(
++bool LandscapeDefinitionCache::safeName(const char *name)
++{
++	if (!name || !name[0]) return false;
++	if (name[0] == '/') return false;
++	if (strchr(name, '\\')) return false;
++	if (strstr(name, "..")) return false;
++	return true;
++}
++
++bool LandscapeDefinitionCache::setDefinition(
+ 	ScorchedContext &context, LandscapeDefinition &defn)
+ {
+-	defn_ = defn;
+-	bool load = (defn.getDefinitionNumber() == UINT_MAX);
+-	cachedTex_ = context.getLandscapes().getTex(defn_.getTex(), load);
+-	cachedDefn_ = context.getLandscapes().getDefn(defn_.getDefn(), load);
+-	if (!cachedTex_ || !cachedDefn_)
++	// Nothing changes unless both files are found, so a failed load leaves
++	// the last landscape in place.
++	LandscapeTex *tex = nullptr;
++	LandscapeDefn *landDefn = nullptr;
++	// Names checked only when they came from a server.
++	if (context.getServerMode() ||
++		(safeName(defn.getTex()) && safeName(defn.getDefn())))
+ 	{
+-		S3D::dialogExit("LandscapeMaps", S3D::formatStringBuffer(
++		bool load = (defn.getDefinitionNumber() == UINT_MAX);
++		tex = context.getLandscapes().getTex(defn.getTex(), load);
++		landDefn = context.getLandscapes().getDefn(defn.getDefn(), load);
++	}
++	if (!tex || !landDefn)
++	{
++		std::string message = S3D::formatStringBuffer(
+ 			"ERROR: Failed to find a tex \"%s\" or defn \"%s\"",
+-			defn_.getTex(), defn_.getDefn()));
++			defn.getTex(), defn.getDefn());
++
++		// The server's own landscapes are its config, so a bad one stops it
++		// as before; one sent by a server just fails the load.
++		if (context.getServerMode())
++		{
++			S3D::dialogExit("LandscapeMaps", message);
++		}
++		Logger::log(message);
++		return false;
+ 	}
++
++	defn_ = defn;
++	cachedTex_ = tex;
++	cachedDefn_ = landDefn;
++	return true;
+ }
+diff --git a/src/common/landscapedef/LandscapeDefinitionCache.hpp b/src/common/landscapedef/LandscapeDefinitionCache.hpp
+index 6584ea63..698c46fe 100644
+--- a/src/common/landscapedef/LandscapeDefinitionCache.hpp
++++ b/src/common/landscapedef/LandscapeDefinitionCache.hpp
+@@ -35,7 +35,13 @@ public:
+ 
+ 	// clang-format off
+ 	// uncrustify off
+-	void                 setDefinition( ScorchedContext& context, LandscapeDefinition& defn );
++	// False when either file is unknown or its name is unsafe. A server's
++	// own landscapes still stop it, as they are its config.
++	bool                 setDefinition( ScorchedContext& context, LandscapeDefinition& defn );
++
++	// A landscape file name from the network must stay inside the mod
++	// folders: not empty, no "..", no leading "/" and no backslash.
++	static bool          safeName( const char* name );
+ 	LandscapeDefinition& getDefinition() { return defn_; }
+ 	LandscapeTex*        getTex()        { return cachedTex_; }
+ 	LandscapeDefn*       getDefn()       { return cachedDefn_; }
+diff --git a/src/common/landscapemap/LandscapeMaps.cpp b/src/common/landscapemap/LandscapeMaps.cpp
+index bb10603e..8a3d378d 100644
+--- a/src/common/landscapemap/LandscapeMaps.cpp
++++ b/src/common/landscapemap/LandscapeMaps.cpp
+@@ -36,12 +36,12 @@ LandscapeMaps::~LandscapeMaps()
+ {
+ }
+ 
+-void LandscapeMaps::generateMaps(
++bool LandscapeMaps::generateMaps(
+ 	ScorchedContext &context,
+ 	LandscapeDefinition &defn,
+ 	ProgressCounter *counter)
+ {
+-	dCache_.setDefinition(context, defn);
++	if (!dCache_.setDefinition(context, defn)) return false;
+ 	gMaps_.generateMaps(context, counter);
+ 	rMaps_.generateMaps(context, counter);
+ #ifndef S3D_SERVER
+@@ -55,5 +55,6 @@ void LandscapeMaps::generateMaps(
+ 	// Create movement after targets, so we can mark 
+ 	// those targets that are in movement groups
+ 	context.getTargetMovement().generate(context); 
++	return true;
+ }
+ 
+diff --git a/src/common/landscapemap/LandscapeMaps.hpp b/src/common/landscapemap/LandscapeMaps.hpp
+index 19d15539..c53caec3 100644
+--- a/src/common/landscapemap/LandscapeMaps.hpp
++++ b/src/common/landscapemap/LandscapeMaps.hpp
+@@ -33,7 +33,8 @@ public:
+ 	LandscapeMaps();
+ 	virtual ~LandscapeMaps();
+ 
+-	void generateMaps( ScorchedContext& context, LandscapeDefinition& defn, ProgressCounter* counter = nullptr );
++	// False when the landscape named in defn can not be loaded.
++	bool generateMaps( ScorchedContext& context, LandscapeDefinition& defn, ProgressCounter* counter = nullptr );
+ 
+ 	// clang-format off
+ 	// uncrustify off
+diff --git a/src/common/net/NetBuffer.cpp b/src/common/net/NetBuffer.cpp
+index d9a9462a..75f183c3 100644
+--- a/src/common/net/NetBuffer.cpp
++++ b/src/common/net/NetBuffer.cpp
+@@ -166,14 +166,19 @@ bool NetBuffer::uncompressBuffer()
+ 	newBuffer->allocate(destLen);
+ 	newBuffer->setBufferUsed(destLen);
+ 
+-	// Uncompress the data
++	// Uncompress the data. A payload that does not inflate fails the
++	// message, and only the bytes zlib really wrote are kept.
+ 	if (uncompress((unsigned char *) newBuffer->getBuffer(), &destLen, 
+-				   (unsigned char *) (getBuffer() + 4), srcLen) == Z_OK)
++				   (unsigned char *) (getBuffer() + 4), srcLen) != Z_OK)
+ 	{
+-		// Copy the new buffer into the current buffer
+-		reset();
+-		addDataToBuffer(newBuffer->getBuffer(), newBuffer->getBufferUsed());
++		Logger::log(S3D::formatStringBuffer("ERROR: Failed to uncompress buffer"));
++		NetBufferPool::instance()->addToPool(newBuffer);
++		return false;
+ 	}
++
++	// Copy the new buffer into the current buffer
++	reset();
++	addDataToBuffer(newBuffer->getBuffer(), (unsigned) destLen);
+ 	NetBufferPool::instance()->addToPool(newBuffer);
+ 
+ 	return true;
+@@ -497,9 +502,13 @@ bool NetBufferReader::getFromBuffer(unsigned int &result)
+ 
+ bool NetBufferReader::getFromBuffer(std::string &result, bool safe)
+ {
+-	int i;
+-	for (i=0; buffer_[readSize_ + i]; i++);
+-	i++;
++	// Find the terminating zero within the bytes left; a string that runs
++	// off the end of the buffer fails the read.
++	unsigned bufferLeft = bufferSize_ - readSize_;
++	unsigned len = 0;
++	while (len < bufferLeft && buffer_[readSize_ + len]) len++;
++	if (len >= bufferLeft) return false;
++	int i = (int) len + 1;
+ 
+ 	char *value = new char[i+1]; // Another one just in case
+ 	if (getDataFromBuffer(value, i))
+@@ -541,6 +550,8 @@ bool NetBufferReader::getFromBuffer(NetBuffer &buffer)
+ 	buffer.reset();
+ 	unsigned int bufferSize = 0;
+ 	if (!getFromBuffer(bufferSize)) return false;
++	// The declared size must fit in what is left before anything is allocated.
++	if (bufferSize > bufferSize_ - readSize_) return false;
+ 	buffer.resize(bufferSize);
+ 	buffer.setBufferUsed(bufferSize);
+ 	return getDataFromBuffer(buffer.getBuffer(), bufferSize);
+diff --git a/src/common/simactions/PlayMovesSimAction.cpp b/src/common/simactions/PlayMovesSimAction.cpp
+index ddcb145e..ea634e56 100644
+--- a/src/common/simactions/PlayMovesSimAction.cpp
++++ b/src/common/simactions/PlayMovesSimAction.cpp
+@@ -177,7 +177,9 @@ void PlayMovesSimAction::tankFired(ScorchedContext &context,
+ 		context.getAccessoryStore().findByAccessoryId(message.getWeaponId());
+ 	if (!accessory) return;
+ 
+-	Weapon *weapon = (Weapon *) accessory->getAction();
++	// The id comes from the network, so it may name a shield or other non-weapon.
++	Weapon *weapon = dynamic_cast<Weapon *>(accessory->getAction());
++	if (!weapon) return;
+ 	if (accessory->getUseNumber() > 0)
+ 	{
+ 		// Actually use up one of the weapons
+@@ -338,7 +340,11 @@ bool PlayMovesSimAction::readMessage(NetBufferReader &reader)
+ 	for (unsigned int s=0; s<size; s++)
+ 	{
+ 		ComsPlayedMoveMessage *message = new ComsPlayedMoveMessage();
+-		if (!message->readMessage(reader)) return false;
++		if (!message->readMessage(reader))
++		{
++			delete message;
++			return false;
++		}
+ 		messages_.push_back(message);
+ 	}
+ 	return true;
+diff --git a/src/common/simactions/TankAddSimAction.cpp b/src/common/simactions/TankAddSimAction.cpp
+index 39b4b008..cb7c8ec8 100644
+--- a/src/common/simactions/TankAddSimAction.cpp
++++ b/src/common/simactions/TankAddSimAction.cpp
+@@ -87,6 +87,14 @@ TankAddSimAction::~TankAddSimAction()
+ 
+ bool TankAddSimAction::invokeAction(ScorchedContext &context)
+ {
++	// An id already in use would abort in addTarget.
++	if (context.getTargetContainer().getTargetById(playerId_))
++	{
++		Logger::log(S3D::formatStringBuffer(
++			"ERROR: TankAddSimAction for player id %u already in use", playerId_));
++		return true;
++	}
++
+ 	// Alocate new color
+ 	Vector color = TankColorGenerator::instance()->getNextColor(
+ 		context.getTargetContainer().getTanks());
+diff --git a/src/common/simactions/TankDefenseSimAction.cpp b/src/common/simactions/TankDefenseSimAction.cpp
+index 30c9406e..9dccb896 100644
+--- a/src/common/simactions/TankDefenseSimAction.cpp
++++ b/src/common/simactions/TankDefenseSimAction.cpp
+@@ -106,7 +106,7 @@ bool TankDefenseSimAction::invokeAction(ScorchedContext &context)
+ 			Accessory *accessory = 
+ 				context.getAccessoryStore().
+ 					findByAccessoryId(defenseMessage_.getInfoId());
+-			if (accessory->getType() == AccessoryPart::AccessoryShield)
++			if (accessory && accessory->getType() == AccessoryPart::AccessoryShield)
+ 			{
+ 				if (tanket->getAccessories().canUse(accessory))
+ 				{
+@@ -155,7 +155,7 @@ bool TankDefenseSimAction::invokeAction(ScorchedContext &context)
+ 			Accessory *parachute = 
+ 				context.getAccessoryStore().
+ 					findByAccessoryId(defenseMessage_.getInfoId());
+-			if (parachute->getType() == AccessoryPart::AccessoryParachute)
++			if (parachute && parachute->getType() == AccessoryPart::AccessoryParachute)
+ 			{
+ 				if (tanket->getAccessories().canUse(parachute))
+ 				{
+diff --git a/src/common/tank/TankAvatar.cpp b/src/common/tank/TankAvatar.cpp
+index cdde9669..6477f6c5 100644
+--- a/src/common/tank/TankAvatar.cpp
++++ b/src/common/tank/TankAvatar.cpp
+@@ -102,6 +102,14 @@ bool TankAvatar::setFromBuffer(const std::string &fileName, NetBuffer &buffer)
+ {
+ 	if (buffer.getBufferUsed() == 0) return false;
+ 
++	// Avatars come from the network, so the 32x32 size in the PNG header
++	// is checked before anything is decoded or allocated.
++	if (buffer.getBufferUsed() < 24) return false;
++	const unsigned char *header = (const unsigned char *) buffer.getBuffer();
++	unsigned int headerWidth = (header[16] << 24) | (header[17] << 16) | (header[18] << 8) | header[19];
++	unsigned int headerHeight = (header[20] << 24) | (header[21] << 16) | (header[22] << 8) | header[23];
++	if (headerWidth != 32 || headerHeight != 32) return false;
++
+ 	Image png = ImagePngFactory::loadFromBuffer(buffer);
+ 	if (!png.getBits()) return false;
+ 	if (png.getWidth() != 32 || 
+diff --git a/src/common/tank/TankState.cpp b/src/common/tank/TankState.cpp
+index 184ce5b1..6a18a23b 100644
+--- a/src/common/tank/TankState.cpp
++++ b/src/common/tank/TankState.cpp
+@@ -219,6 +219,11 @@ bool TankState::readMessage(NetBufferReader &reader)
+ 		Logger::log("TankState::state_ read failed");
+ 		return false;
+ 	}
++	if (s < sLoading || s > sDead)
++	{
++		Logger::log("TankState::state_ out of range");
++		return false;
++	}
+ 	state_ = (TankState::State) s;
+ 	setState((TankState::State) s);
+ 	if (!reader.getFromBuffer(lives_))
+diff --git a/src/common/tanket/Tanket.cpp b/src/common/tanket/Tanket.cpp
+index 3cfa0fb6..6d119c09 100644
+--- a/src/common/tanket/Tanket.cpp
++++ b/src/common/tanket/Tanket.cpp
+@@ -135,6 +135,12 @@ bool Tanket::readMessage(NetBufferReader &reader)
+ 		Logger::log("Tanket::team_ read failed");
+ 		return false;
+ 	}
++	// Teams are 0 (none) to 4; the team arrays are sized for that.
++	if (team_ > 4)
++	{
++		Logger::log("Tanket::team_ out of range");
++		return false;
++	}
+ 
+ 	return true;
+ }
+diff --git a/src/common/target/TargetParachute.cpp b/src/common/target/TargetParachute.cpp
+index 90a37622..035b391f 100644
+--- a/src/common/target/TargetParachute.cpp
++++ b/src/common/target/TargetParachute.cpp
+@@ -49,6 +49,12 @@ bool TargetParachute::readMessage(NetBufferReader &reader)
+ 	unsigned int paraId;
+ 	if (!reader.getFromBuffer(paraId)) return false;
+ 	if ( 0 == paraId ) setCurrentParachute( nullptr );
+-	else setCurrentParachute(context_.getAccessoryStore().findByAccessoryId(paraId));
++	else
++	{
++		// Only a parachute may be set as the parachute.
++		Accessory *parachute = context_.getAccessoryStore().findByAccessoryId(paraId);
++		if (parachute && parachute->getType() != AccessoryPart::AccessoryParachute) return false;
++		setCurrentParachute(parachute);
++	}
+ 	return true;
+ }
+diff --git a/src/common/target/TargetShield.cpp b/src/common/target/TargetShield.cpp
+index 36a71fdc..c4704894 100644
+--- a/src/common/target/TargetShield.cpp
++++ b/src/common/target/TargetShield.cpp
+@@ -135,7 +135,10 @@ bool TargetShield::readMessage( NetBufferReader& reader )
+ 	}
+ 	else
+ 	{
+-		setCurrentShield( context_.getAccessoryStore().findByAccessoryId( shieldId ) );
++		// Only a shield may be set as the shield.
++		Accessory* shield = context_.getAccessoryStore().findByAccessoryId( shieldId );
++		if ( shield && shield->getType() != AccessoryPart::AccessoryShield ) return false;
++		setCurrentShield( shield );
+ 
+ 		if ( ! reader.getFromBuffer( power_ ) ) return false;
+ 	}
+diff --git a/src/server/server/ServerChannelManager.cpp b/src/server/server/ServerChannelManager.cpp
+index dba3dd24..114c8b79 100644
+--- a/src/server/server/ServerChannelManager.cpp
++++ b/src/server/server/ServerChannelManager.cpp
+@@ -689,6 +689,12 @@ bool ServerChannelManager::processChannelTextMessage(
+ 				}
+ 			}
+ 			if (!tank) return true;
++
++			// An id naming someone else's tank is replaced with this client's own.
++			if (textMessage.getChannelText().getSrcPlayerId() != 0)
++			{
++				textMessage.getChannelText().setSrcPlayerId(tank->getPlayerId());
++			}
+ 		}
+ 		textMessage.getChannelText().setSrcPlayerName(tank->getTargetName());
+ 
+diff --git a/src/server/server/ServerSyncCheck.cpp b/src/server/server/ServerSyncCheck.cpp
+index 0628cdc2..c561e0cf 100644
+--- a/src/server/server/ServerSyncCheck.cpp
++++ b/src/server/server/ServerSyncCheck.cpp
+@@ -184,7 +184,11 @@ bool ServerSyncCheck::processMessage(
+ 	NetBufferReader &reader)
+ {
+ 	ComsSyncCheckMessage *syncMessage = new ComsSyncCheckMessage();
+-	if (!syncMessage->readMessage(reader)) return false;
++	if (!syncMessage->readMessage(reader))
++	{
++		delete syncMessage;
++		return false;
++	}
+ 
+ 	// Add the client message to the list of messages for this sync check
+ 	std::map<unsigned int, SyncContext*>::iterator itor = contexts_.find(
+@@ -193,9 +197,15 @@ bool ServerSyncCheck::processMessage(
+ 	{
+ 		Logger::log(S3D::formatStringBuffer(
+ 			"ERROR: Failed to find client sync context %u", syncMessage->getSyncId()));
++		delete syncMessage;
+ 		return true;
+ 	}
+ 	SyncContext *context = itor->second;
++
++	// A second answer from the same client replaces the first.
++	std::map<unsigned int, ComsSyncCheckMessage *>::iterator existing =
++		context->clientMessages.find(message.getDestinationId());
++	if (existing != context->clientMessages.end()) delete existing->second;
+ 	context->clientMessages[message.getDestinationId()] = syncMessage;
+ 
+ 	return true;
+diff --git a/src/server/server/ServerTankChangeHandler.cpp b/src/server/server/ServerTankChangeHandler.cpp
+index 8e3bcba5..8c8f9c95 100644
+--- a/src/server/server/ServerTankChangeHandler.cpp
++++ b/src/server/server/ServerTankChangeHandler.cpp
+@@ -36,6 +36,8 @@
+ #include <tank/Tank.hpp>
+ #include <tank/TankState.hpp>
+ #include <tank/TankModelStore.hpp>
++#include <tanket/TanketType.hpp>
++#include <tanket/TanketTypes.hpp>
+ 
+ ServerTankChangeHandler::ServerTankChangeHandler(ComsMessageHandler &comsMessageHandler)
+ {
+@@ -59,6 +61,14 @@ bool ServerTankChangeHandler::processMessage(NetMessage &netMessage,
+ 	Tank *tank = ScorchedServer::instance()->getTargetContainer().getTankById(playerId);
+ 	if (!tank) return true;
+ 
++	// A client may only change its own tanks, and only keep them its own.
++	if (tank->getDestinationId() != netMessage.getDestinationId() ||
++		message.getDestinationId() != netMessage.getDestinationId())
++	{
++		Logger::log("ERROR: Player changing a tank that is not at this destination");
++		return true;
++	}
++
+ 	// Add a computer player (if chosen and a single player match)
+ 	if (0 != strcmp(message.getPlayerType(), "Human"))
+ 	{
+@@ -91,15 +101,27 @@ bool ServerTankChangeHandler::processMessage(NetMessage &netMessage,
+ 	message.setPlayerName(name);
+ 
+ 	// Check model
++	// An unknown tank type or a team past 4 would leave getRandomModel with
++	// nothing to pick from, which stops the server. The sim action ignores
++	// both, so the model is picked for the tank's own type and no team.
++	const char *tankType = message.getTankType();
++	if (!ScorchedServer::instance()->getTanketTypes().getType(tankType))
++	{
++		tankType = tank->getTanketType()->getName();
++	}
++	int playerTeam = message.getPlayerTeam();
++	if (playerTeam < 0 || playerTeam > 4) playerTeam = 0;
++
+ 	TankModel *model = ScorchedServer::instance()->getTankModels().getModelByName(message.getModelName());
+-	if (!model->isOfAi(tank->getDestinationId() == 0) ||
+-		!model->isOfTankType(message.getTankType()) ||
+-		!model->isOfTeam(message.getPlayerTeam()))
++	if (!model ||
++		!model->isOfAi(tank->getDestinationId() == 0) ||
++		!model->isOfTankType(tankType) ||
++		!model->isOfTeam(playerTeam))
+ 	{
+ 		model = ScorchedServer::instance()->getTankModels().getRandomModel(
+-			message.getPlayerTeam(),
++			playerTeam,
+ 			tank->getDestinationId() == 0,
+-			message.getTankType());
++			tankType);
+ 		message.setModelName(model->getName());
+ 	}
+ 

@@ -344,13 +344,22 @@ bool ClientContext::processMessage(NetMessage &message, const char *messageType,
 
 		ComsLoadLevelMessage loadLevelMessage;
 		if (!loadLevelMessage.readMessage(reader)) return false;
+		if (!ClientSync::levelTimeAcceptable(loadLevelMessage.getActualTime()))
+		{
+			Logger::log(S3D::formatStringBuffer("ClientContext: level time %s out of range",
+				loadLevelMessage.getActualTime().asQuickString()));
+			return false;
+		}
 
 		if (!loadLevelMessage.loadState(*this)) return false;
 		if (!loadLevelMessage.loadTanks(*this)) return false;
 
 		Logger::log(S3D::formatStringBuffer("ClientContext: loading landscape %s",
 			loadLevelMessage.getLandscapeDefinition().getName()));
-		getLandscapeMaps().generateMaps(*this, loadLevelMessage.getLandscapeDefinition(), nullptr);
+		if (!getLandscapeMaps().generateMaps(*this, loadLevelMessage.getLandscapeDefinition(), nullptr))
+		{
+			return false;
+		}
 
 		clientSync_->newLevel();
 
@@ -469,6 +478,7 @@ bool ClientContext::processMessage(NetMessage &message, const char *messageType,
 		// testing a real two-emulator join.
 		ComsNetStatMessage netStatMessage;
 		if (!netStatMessage.readMessage(reader)) return false;
+		if (!ClientSync::roundTripAcceptable(netStatMessage.getRoundTripTime())) return false;
 		clientSync_->setNetStat(
 			netStatMessage.getRoundTripTime(), netStatMessage.getSendStepSize());
 		return true;
@@ -480,6 +490,14 @@ bool ClientContext::processMessage(NetMessage &message, const char *messageType,
 
 		ComsSimulateMessage simulateMessage;
 		if (!simulateMessage.readMessage(reader)) return false;
+		if (!clientSync_->liveTimeAcceptable(simulateMessage.getActualTime()) ||
+			!clientSync_->liveTimeAcceptable(simulateMessage.getEventTime()))
+		{
+			Logger::log(S3D::formatStringBuffer("ClientContext: host time %s out of range",
+				simulateMessage.getActualTime().asQuickString()));
+			simulateMessage.clearActions();
+			return false;
+		}
 		clientSync_->addComsSimulateMessage(simulateMessage);
 
 		// Send back a ping response, same as the real ClientSimulator. This

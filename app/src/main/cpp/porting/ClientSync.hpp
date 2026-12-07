@@ -52,6 +52,15 @@ public:
 
 	virtual void newLevel();
 
+	// Checks on host times from the network. A level message's clock must
+	// lie within a day of the level start, so the join catch-up stays
+	// bounded, a live message's within an hour of our own clock, and a
+	// measured round trip between zero and an hour.
+	// Anything else is a broken or hostile host and drops the connection.
+	static bool levelTimeAcceptable( fixed hostTime );
+	bool        liveTimeAcceptable( fixed hostTime );
+	static bool roundTripAcceptable( fixed roundTripTime );
+
 	// Network-quality readouts, for a future HUD - upstream shows these in
 	// its own network-stats display.
 	// clang-format off

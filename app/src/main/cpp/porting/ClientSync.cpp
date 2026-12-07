@@ -88,3 +88,22 @@ void ClientSync::setSimulationTime(fixed actualTime)
 
 	simulateTime();
 }
+
+bool ClientSync::levelTimeAcceptable(fixed hostTime)
+{
+	static const fixed kMaxLevelTime(24 * 60 * 60);
+	return hostTime >= fixed(0) && hostTime <= kMaxLevelTime;
+}
+
+bool ClientSync::liveTimeAcceptable(fixed hostTime)
+{
+	static const fixed kMaxLiveDifference(60 * 60);
+	return hostTime <= actualTime_ + kMaxLiveDifference &&
+		hostTime >= actualTime_ - kMaxLiveDifference;
+}
+
+bool ClientSync::roundTripAcceptable(fixed roundTripTime)
+{
+	static const fixed kMaxRoundTrip(60 * 60);
+	return roundTripTime >= fixed(0) && roundTripTime <= kMaxRoundTrip;
+}

@@ -36,6 +36,8 @@
 #include <tank/TankState.hpp>
 #include <target/TargetLife.hpp>
 #include <target/TargetShield.hpp>
+#include <tank/TankModelContainer.hpp>
+#include <net/NetMessagePool.hpp>
 #include <tanket/TanketBatteries.hpp>
 // M6 parity: non-shot player moves (resign/skip/finished-buying) - see
 // testNonShotMoves(); getMoveId() lives on TanketShotInfo.
@@ -110,6 +112,15 @@
 #include <common/OptionsGame.hpp>
 #include <ClientContext.hpp>
 #include <ClientSync.hpp>
+#include <coms/ComsSimulateMessage.hpp>
+#include <coms/ComsTankChangeMessage.hpp>
+#include <coms/ComsHaveModFilesMessage.hpp>
+#include <coms/ComsMessageHandler.hpp>
+#include <simactions/NextTurnSimAction.hpp>
+#include <landscapedef/LandscapeDefinitionCache.hpp>
+#include <server/ServerTankChangeHandler.hpp>
+#include <tank/TankAvatar.hpp>
+#include <target/TargetShield.hpp>
 
 #include <cstdio>
 #include <fstream>
@@ -119,6 +130,7 @@
 #include <cstring>
 #include <unistd.h>
 #include <sys/socket.h>
+#include <arpa/inet.h>
 #include <sys/un.h>
 #include <algorithm>
 #include <errno.h>
@@ -5289,6 +5301,262 @@ static void testPlanLineStore()
 	ScorchDroidPlanLines::clear();
 }
 
+// Malformed network input, as a hostile host or client could send it. Each
+// read must fail cleanly (return false) rather than abort, hang or read past
+// the end, and well-formed input must still read exactly as before.
+static void testMalformedMessages()
+{
+	printf("malformed network messages fail cleanly:\n");
+
+	// Strings.
+	{
+		NetBuffer buffer;
+		buffer.addToBuffer("hello");
+		NetBufferReader reader(buffer);
+		std::string value;
+		check(reader.getFromBuffer(value) && value == "hello", "a terminated string reads as before");
+	}
+	{
+		NetBuffer buffer;
+		buffer.addDataToBuffer("abc", 3);
+		NetBufferReader reader(buffer);
+		std::string value;
+		check(!reader.getFromBuffer(value), "a string with no terminating zero fails");
+	}
+
+	// Nested buffers.
+	{
+		NetBuffer inner;
+		inner.addToBuffer((unsigned int) 1234);
+		NetBuffer buffer;
+		buffer.addToBuffer(inner);
+		NetBufferReader reader(buffer);
+		NetBuffer result;
+		unsigned int value = 0;
+		bool ok = reader.getFromBuffer(result);
+		NetBufferReader innerReader(result);
+		check(ok && innerReader.getFromBuffer(value) && value == 1234, "a nested buffer reads as before");
+	}
+	{
+		NetBuffer buffer;
+		buffer.addToBuffer((unsigned int) 0xFFFFFFFF);
+		buffer.addDataToBuffer("abcd", 4);
+		NetBufferReader reader(buffer);
+		NetBuffer result;
+		check(!reader.getFromBuffer(result), "a nested buffer claiming 4GB fails before allocating");
+	}
+
+	// Compression.
+	{
+		NetBuffer buffer, original;
+		for (int i = 0; i < 500; i++)
+		{
+			buffer.addToBuffer(i);
+			original.addToBuffer(i);
+		}
+		bool ok = buffer.compressBuffer() && buffer.uncompressBuffer();
+		check(ok && buffer.getBufferUsed() == original.getBufferUsed() &&
+			0 == memcmp(buffer.getBuffer(), original.getBuffer(), original.getBufferUsed()),
+			"compress then uncompress gives back the same bytes");
+	}
+	{
+		NetBuffer buffer;
+		buffer.addToBuffer((unsigned int) 1000);
+		buffer.addDataToBuffer("this is not zlib data", 21);
+		check(!buffer.uncompressBuffer(), "a payload that does not inflate fails");
+	}
+	{
+		// Valid zlib data that is shorter than the size it declares.
+		NetBuffer buffer;
+		buffer.addToBuffer("short");
+		buffer.compressBuffer();
+		unsigned int declared = htonl(100000);
+		memcpy(buffer.getBuffer(), &declared, 4);
+		bool ok = buffer.uncompressBuffer();
+		check(ok && buffer.getBufferUsed() == 6,
+			"a declared size larger than the data keeps only the bytes zlib wrote");
+	}
+
+	// Simulate messages.
+	{
+		std::list<SimAction *> actions;
+		actions.push_back(new NextTurnSimAction());
+		ComsSimulateMessage written(fixed(2), fixed(3), 4, actions);
+		NetBuffer buffer;
+		written.writeMessage(buffer);
+		written.clearActions();
+
+		ComsSimulateMessage read;
+		NetBufferReader reader(buffer);
+		bool ok = read.readMessage(reader);
+		check(ok && read.getActions().size() == 1 &&
+			0 == strcmp(read.getActions().front()->getClassName(), "NextTurnSimAction") &&
+			read.getEventTime() == fixed(2) && read.getActualTime() == fixed(3) && read.getServerTime() == 4,
+			"a simulate message with a real SimAction reads as before");
+		read.clearActions();
+	}
+	{
+		NetBuffer buffer;
+		buffer.addToBuffer(fixed(1));
+		buffer.addToBuffer(fixed(1));
+		buffer.addToBuffer((unsigned int) 0);
+		buffer.addToBuffer((unsigned int) 2);
+		buffer.addToBuffer("NextTurnSimAction");
+		buffer.addToBuffer("EconomyNone");
+		ComsSimulateMessage read;
+		NetBufferReader reader(buffer);
+		check(!read.readMessage(reader) && read.getActions().empty(),
+			"a registered class that is not a SimAction fails, and the actions read before it are freed");
+	}
+	{
+		NetBuffer buffer;
+		buffer.addToBuffer(fixed(1));
+		buffer.addToBuffer(fixed(1));
+		buffer.addToBuffer((unsigned int) 0);
+		buffer.addToBuffer((unsigned int) 0xFFFFFFFF);
+		ComsSimulateMessage read;
+		NetBufferReader reader(buffer);
+		check(!read.readMessage(reader), "an action count past the bytes left fails");
+	}
+
+	// Messages a client sends the server.
+	{
+		NetBuffer buffer;
+		buffer.addToBuffer((int) 0x7FFFFFFF);
+		ComsHaveModFilesMessage message;
+		NetBufferReader reader(buffer);
+		check(!message.readMessage(reader), "a mod file list claiming two billion entries fails at once");
+	}
+	{
+		ComsTankChangeMessage written(1, LANG_STRING("x"), Vector(1, 0, 0), "none", "none", 1, 0, "Human", false);
+		NetBuffer buffer;
+		written.writeMessage(buffer);
+		// The icon size is the last field when there is no icon; claim 4GB.
+		buffer.setBufferUsed(buffer.getBufferUsed() - 4);
+		buffer.addToBuffer((unsigned int) 0xFFFFFFFF);
+		buffer.addToBuffer("icon.png");
+		ComsTankChangeMessage read;
+		NetBufferReader reader(buffer);
+		check(!read.readMessage(reader), "a tank change icon claiming 4GB fails before allocating");
+	}
+
+	// Host clock checks the client applies.
+	check(ClientSync::levelTimeAcceptable(fixed(600)), "a ten minute level time is accepted");
+	check(!ClientSync::levelTimeAcceptable(fixed(true, 0x7FFFFFFFFFFFFFFFLL)),
+		"a huge level time is refused instead of caught up to");
+	check(!ClientSync::levelTimeAcceptable(fixed(-5)), "a negative level time is refused");
+	check(ClientSync::roundTripAcceptable(fixed(true, 1500)) &&
+		!ClientSync::roundTripAcceptable(fixed(100000)) &&
+		!ClientSync::roundTripAcceptable(fixed(-1)),
+		"a round trip is accepted only between zero and an hour");
+	{
+		ClientSync sync;
+		check(sync.liveTimeAcceptable(fixed(5)) && !sync.liveTimeAcceptable(fixed(1000000)),
+			"a live host time far past our own clock is refused");
+	}
+
+	// Landscape names from a server.
+	check(LandscapeDefinitionCache::safeName("data/landscapes/texdesert.xml"),
+		"an ordinary landscape name is accepted");
+	check(!LandscapeDefinitionCache::safeName("data/../../etc/passwd") &&
+		!LandscapeDefinitionCache::safeName("/etc/passwd") &&
+		!LandscapeDefinitionCache::safeName("data\\landscapes\\x.xml") &&
+		!LandscapeDefinitionCache::safeName(""),
+		"names with .., a leading / or a backslash are refused");
+
+	// Avatars: only a 32x32 PNG header is decoded.
+	{
+		NetBuffer buffer;
+		unsigned char header[24] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n',
+			0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 0x40, 0, 0, 0, 0x40, 0 };
+		buffer.addDataToBuffer(header, sizeof(header));
+		TankAvatar avatar;
+		check(!avatar.setFromBuffer("big.png", buffer), "an avatar header that is not 32x32 is refused");
+	}
+
+	// Shields read from the network must be shields.
+	ScorchedServer *server = ScorchedServer::instance();
+	Tank *tank = nullptr;
+	std::map< unsigned int, Tank * > &tanks = server->getTargetContainer().getTanks();
+	for (std::map< unsigned int, Tank * >::iterator itor = tanks.begin(); itor != tanks.end(); ++itor)
+	{
+		if (itor->second->getDestinationId() != 0) { tank = itor->second; break; }
+	}
+	if (!check(tank != nullptr, "found a human tank for the tank checks")) return;
+
+	Accessory *weapon = server->getAccessoryStore().findByPrimaryAccessoryName("Baby Missile");
+	Accessory *shield = nullptr;
+	std::list<Accessory *> all = server->getAccessoryStore().getAllAccessories();
+	for (std::list<Accessory *>::iterator itor = all.begin(); itor != all.end(); ++itor)
+	{
+		if ((*itor)->getType() == AccessoryPart::AccessoryShield) { shield = *itor; break; }
+	}
+	if (check(weapon && shield, "found a weapon and a shield"))
+	{
+		NetBuffer buffer;
+		buffer.addToBuffer(weapon->getAccessoryId());
+		buffer.addToBuffer(fixed(100));
+		NetBufferReader reader(buffer);
+		check(!tank->getShield().readMessage(reader), "a weapon sent as the current shield fails");
+
+		NetBuffer good;
+		good.addToBuffer(shield->getAccessoryId());
+		good.addToBuffer(fixed(100));
+		NetBufferReader goodReader(good);
+		Accessory *before = tank->getShield().getCurrentShield();
+		bool ok = tank->getShield().readMessage(goodReader);
+		check(ok && tank->getShield().getCurrentShield() == shield, "a real shield reads as before");
+		tank->getShield().setCurrentShield(before);
+	}
+	{
+		NetBuffer buffer;
+		buffer.addToBuffer((int) 99);
+		NetBufferReader reader(buffer);
+		TankState::State before = tank->getState().getState();
+		check(!tank->getState().readMessage(reader) && tank->getState().getState() == before,
+			"a tank state outside the enum fails and changes nothing");
+	}
+
+	// A tank change with an unknown tank type and team used to stop the
+	// server in getRandomModel; one for another destination's tank is
+	// ignored.
+	{
+		simulateUntil(server, [&] { return server->getServerSimulator().getSendActionsEmpty(); },
+			"the simulator to send everything queued");
+
+		ComsMessageHandler scratchHandler;
+		ServerTankChangeHandler handler(scratchHandler);
+		ComsTankChangeMessage other(tank->getPlayerId(), LANG_STRING("Thief"), tank->getColor(),
+			"none", "none", tank->getDestinationId() + 1000, 0, "Human", false);
+		NetBuffer otherBuffer;
+		other.writeMessage(otherBuffer);
+		NetBufferReader otherReader(otherBuffer);
+		NetMessage *otherNet = NetMessagePool::instance()->getFromPool(
+			NetMessage::BufferMessage, tank->getDestinationId() + 1000, 0, 0, 0);
+		handler.processMessage(*otherNet, "ComsTankChangeMessage", otherReader);
+		NetMessagePool::instance()->addToPool(otherNet);
+		check(server->getServerSimulator().getSendActionsEmpty(),
+			"a tank change from another destination queues nothing");
+
+		ComsTankChangeMessage message(tank->getPlayerId(), tank->getTargetName(), tank->getColor(),
+			"no such tank type", "no such model", tank->getDestinationId(), 9, "Human", false);
+		NetBuffer buffer;
+		message.writeMessage(buffer);
+		NetBufferReader reader(buffer);
+		NetMessage *netMessage = NetMessagePool::instance()->getFromPool(
+			NetMessage::BufferMessage, tank->getDestinationId(), 0, 0, 0);
+		bool ok = handler.processMessage(*netMessage, "ComsTankChangeMessage", reader);
+		NetMessagePool::instance()->addToPool(netMessage);
+		check(ok && !server->getServerSimulator().getSendActionsEmpty(),
+			"a tank change with an unknown type, model and team is queued without stopping the server");
+		simulateUntil(server, [&] { return server->getServerSimulator().getSendActionsEmpty(); },
+			"the tank change to be sent");
+		check(server->getTargetContainer().getTankById(tank->getPlayerId()) == tank &&
+			tank->getModelContainer().getTankModel() != nullptr,
+			"...and the tank still has a model afterwards");
+	}
+}
+
 int main(int argc, char **argv)
 {
 	// Upstream's own generic main() bootstrap (common/main.hpp) does this
@@ -5366,6 +5634,7 @@ int main(int argc, char **argv)
 	testOceanWaves();
 	testParticleTextures();
 	testLoadGame();
+	testMalformedMessages();
 
 	printf("\n%s (%d failure%s)\n", failures == 0 ? "ALL TESTS PASSED" : "TESTS FAILED",
 		failures, failures == 1 ? "" : "s");

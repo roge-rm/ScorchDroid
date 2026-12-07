@@ -11,8 +11,9 @@ Patches fall into three kinds, and it is worth knowing which you are adding:
 
 - **Portability** (0001-0005): make upstream code compile and run without
   SDL, without a desktop toolchain, and without a desktop process lifecycle.
-- **Correctness** (0007): a real upstream bug this port is the first
-  configuration to hit.
+- **Correctness** (0007, 0028, 0029): real upstream bugs, 0007 one this
+  port is the first configuration to hit, 0028 and 0029 hostile network
+  input.
 - **Hooks and visibility** (0006, 0008-0010): upstream guards
   presentation-layer work behind `#ifndef S3D_SERVER`, and this port is a
   build that *is* `S3D_SERVER` but still has a renderer and a speaker. Each
@@ -65,6 +66,17 @@ work in a new file under `porting/` rather than in the submodule.
   `S3D_SERVER`; this port is the first configuration where "`S3D_SERVER` is
   defined" and "I am the authoritative server" are different questions (see
   `porting/ClientContext.*`). Manifested as an intermittent segfault.
+- `0028-harden-network-message-parsing.patch` - malformed messages from a
+  server or a client fail the read and drop the connection, where upstream
+  read past the end of a buffer, allocated whatever size the sender named,
+  cast any registered class to a SimAction, or aborted on an unknown
+  landscape, accessory, tank type or tank id. Well-formed messages read
+  exactly as before, so play with desktop 44.3 is unchanged. Covered by
+  host-tests' `testMalformedMessages`.
+- `0029-admin-login-needs-password.patch` - a login from 127.0.0.1 no
+  longer gets full admin without a password, since the browser relay on a
+  dedicated server connects from there, and failed local logins count
+  towards the kick. Nothing in the port used the shortcut.
 
 ## Hooks and visibility
 
