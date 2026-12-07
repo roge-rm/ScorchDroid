@@ -63,6 +63,16 @@ apply_patches_for() {
             echo "In a Docker build, exclude **/.git from the context (see .dockerignore)." >&2
             return 1
         fi
+
+        # A context copied from a checkout that was already built has the
+        # patches in it but no marker. If the last patch reverses cleanly,
+        # they're all in.
+        local patches=("$patch_dir"/*.patch)
+        if [ ${#patches[@]} -gt 0 ] &&
+            git apply --reverse --check "${patches[-1]}" >/dev/null 2>&1; then
+            touch "$marker"
+            return 0
+        fi
     fi
 
     shopt -s nullglob

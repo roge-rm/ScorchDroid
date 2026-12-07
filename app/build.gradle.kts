@@ -1,4 +1,5 @@
 import java.util.Properties
+import javax.inject.Inject
 
 plugins {
     alias(libs.plugins.android.application)
@@ -13,21 +14,47 @@ val signingProperties: Properties? = rootProject.file("../Keys/scorchdroid-keyst
     ?.let { f -> Properties().apply { f.inputStream().use { load(it) } } }
 val releaseStoreFile = signingProperties?.getProperty("storeFile")
 
-// Staged before `android { }` so the assets source set below can point at
-// it by task provider rather than by path string - see the srcDir call.
-val stageScorchedData = tasks.register<Sync>("stageScorchedData") {
-    from(layout.projectDirectory.dir("../third_party/scorched3d/data"))
-    into(layout.buildDirectory.dir("generated/assets-staging/data"))
+// Upstream's data/ directory and the GPLv2 text, staged into one folder that
+// every variant adds as generated assets. Registering it through
+// androidComponents makes every task that reads assets (merge, lint) depend
+// on it, including in a fresh checkout with no staging folder yet.
+abstract class StageAssets : DefaultTask() {
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val dataDir: DirectoryProperty
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val licenseFile: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @get:Inject
+    abstract val files: FileSystemOperations
+
+    @TaskAction
+    fun stage() {
+        files.sync {
+            from(dataDir) { into("data") }
+            from(licenseFile) {
+                into("licenses")
+                rename { "GPL-2.0.txt" }
+            }
+            into(outputDir)
+        }
+    }
 }
 
-// The GPLv2 text itself, shipped inside the APK for the About screen. Staged
-// from the repo's own LICENSE rather than committed a second time under
-// assets/, so the licence the app displays and the licence the repository
-// carries can never drift apart.
-val stageLicense = tasks.register<Copy>("stageLicense") {
-    from(layout.projectDirectory.file("../LICENSE"))
-    into(layout.buildDirectory.dir("generated/assets-staging/licenses"))
-    rename { "GPL-2.0.txt" }
+val stageAssets = tasks.register<StageAssets>("stageAssets") {
+    dataDir.set(layout.projectDirectory.dir("../third_party/scorched3d/data"))
+    licenseFile.set(layout.projectDirectory.file("../LICENSE"))
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.sources.assets?.addGeneratedSourceDirectory(stageAssets, StageAssets::outputDir)
+    }
 }
 
 android {
@@ -108,28 +135,9 @@ android {
         }
     }
 
-    // Bundle upstream's data/ directory (weapon/landscape/mod XML, tank
-    // meshes, language strings, etc.) straight from the submodule, via a
-    // generated staging dir (see stageScorchedData below) rather than
-    // duplicating ~90MB into this repo. Extracted to internal storage at
-    // first run (see AssetDataExtractor.kt) since upstream's file I/O uses
-    // plain fopen()/paths, not AAssetManager.
-    sourceSets {
-        getByName("main") {
-            // builtBy(stageScorchedData), not a bare path: a plain string
-            // srcDir tells Gradle where the assets are but not what produces
-            // them, so every task that reads the assets directory has to be
-            // told to depend on the staging task by hand. That was done for
-            // the merge*Assets tasks and missed generateReleaseLintVitalReportModel,
-            // which broke the release build outright - Gradle 9 fails the
-            // build on an undeclared implicit dependency rather than warning.
-            // Declaring the producer once here wires every consumer.
-            assets.srcDir(
-                files(layout.buildDirectory.dir("generated/assets-staging"))
-                    .builtBy(stageScorchedData, stageLicense)
-            )
-        }
-    }
+    // Upstream's data/ is bundled as assets by stageAssets above and
+    // extracted on first run (AssetDataExtractor.kt), since upstream's file
+    // I/O uses plain fopen() paths.
 }
 
 // Runs scripts/apply_patches.sh on every build (not just when CMakeLists.txt
