@@ -251,7 +251,7 @@ class WebController(
         )
     }
 
-    private fun join(url: String) {
+    private fun join(url: String, password: String = "") {
         prefs.putString(KEY_LAST_SERVER, url)
         gameJob = scope.launch {
             // The server's mod has to be here before the join starts checking
@@ -261,13 +261,13 @@ class WebController(
             val mod = runCatching { jsServerMod(serverInfoUrl(url)).await<JsAny?>()?.toString() }.getOrNull()
             if (!prepareModData(mod ?: ALL_MODS)) return@launch
             hudState.statusText = "Connecting to $url..."
-            val connecting = NativeBridge.startJoinGameBluetooth(url)
+            val connecting = NativeBridge.startJoinGameBluetooth(url, password)
             if (!connecting) {
                 hudState.statusText = "Couldn't reach $url. Tap Cancel to go back."
                 return@launch
             }
             showJoinedGame()
-            awaitJoinAndPlay()
+            awaitJoinAndPlay(retry = { join(url, it) })
         }
     }
 

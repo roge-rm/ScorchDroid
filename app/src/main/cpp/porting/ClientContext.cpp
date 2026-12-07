@@ -81,8 +81,10 @@ Simulator &ClientContext::getSimulator()
 	return *clientSync_;
 }
 
-bool ClientContext::connectToServer(const char *host, int port, NetInterface *netInterface)
+bool ClientContext::connectToServer(const char *host, int port, NetInterface *netInterface,
+	const char *password)
 {
+	password_ = password ? password : "";
 	// Whatever carries it, the rest of this function is identical - which is
 	// the point of the transport being polymorphic. A NetBridge here is a
 	// Bluetooth link (or, in the tests, a socket pair) and `host` is then a
@@ -227,6 +229,13 @@ bool ClientContext::processMessage(NetMessage &message, const char *messageType,
 		ComsConnectRejectMessage rejectMessage;
 		if (rejectMessage.readMessage(reader))
 		{
+			// ServerAuthHandlerDefault::authenticateUser's text for a password
+			// that doesn't match.
+			if (state_ == sWaitingConnectAccept && !password_.empty() &&
+				strstr(rejectMessage.getText(), "password"))
+			{
+				passwordProblem_ = pWrong;
+			}
 			fail(rejectMessage.getText());
 		}
 		else
@@ -240,6 +249,18 @@ bool ClientContext::processMessage(NetMessage &message, const char *messageType,
 	{
 		if (state_ != sWaitingAuthChallenge) return true;
 
+		// ServerAuthHandlerDefault::createAuthentication sets the password
+		// to "required" when the server has one. Without one to give there
+		// is no point sending the reply.
+		ComsConnectAuthMessage challenge;
+		if (!challenge.readMessage(reader)) return false;
+		if (password_.empty() && 0 == strcmp(challenge.getPassword(), "required"))
+		{
+			passwordProblem_ = pNeeded;
+			fail("This server needs a password");
+			return true;
+		}
+
 		// This is the server's auth challenge (see ServerConnectHandler.cpp
 		// sending it in reply to our ComsConnectMessage) - reply with our
 		// own filled-in ComsConnectAuthMessage naming this player/session
@@ -250,7 +271,7 @@ bool ClientContext::processMessage(NetMessage &message, const char *messageType,
 		// tank from this, so "ScorchDroid" is what everyone in the game used
 		// to be called.
 		reply.setUserName(ScorchDroidProfile::name().c_str());
-		reply.setPassword("");
+		reply.setPassword(password_.c_str());
 		reply.setUniqueId("");
 		reply.setSUI("");
 		reply.setHostDesc("ScorchDroid");

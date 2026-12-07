@@ -680,7 +680,8 @@ Java_com_rm_scorchdroid_NativeBridge_listSavedGames(JNIEnv *env, jobject /* this
 // client's connection would do, see addHumanTank() above).
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_rm_scorchdroid_NativeBridge_startJoinGame(JNIEnv *env, jobject /* this */,
-                                                    jstring jHost, jint port) {
+                                                    jstring jHost, jint port,
+                                                    jstring jPassword) {
     std::lock_guard<std::mutex> lock(g_engineMutex);
     if (g_mode != EngineMode::kNone) {
         LOGE("startJoinGame: engine already started (mode=%d)", (int) g_mode);
@@ -688,9 +689,11 @@ Java_com_rm_scorchdroid_NativeBridge_startJoinGame(JNIEnv *env, jobject /* this 
     }
 
     const char *host = env->GetStringUTFChars(jHost, nullptr);
+    const char *password = env->GetStringUTFChars(jPassword, nullptr);
     auto *client = new ClientContext();
-    bool connecting = client->connectToServer(host, (int) port);
+    bool connecting = client->connectToServer(host, (int) port, nullptr, password);
     LOGI("ClientContext::connectToServer(%s, %d) -> %d", host, (int) port, connecting);
+    env->ReleaseStringUTFChars(jPassword, password);
     env->ReleaseStringUTFChars(jHost, host);
 
     if (!connecting) {
@@ -711,7 +714,8 @@ Java_com_rm_scorchdroid_NativeBridge_startJoinGame(JNIEnv *env, jobject /* this 
 // as the TCP path, which host-tests proves over a socket pair.
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_rm_scorchdroid_NativeBridge_startJoinGameBluetooth(JNIEnv *env, jobject /* this */,
-                                                            jstring jAddress) {
+                                                            jstring jAddress,
+                                                            jstring jPassword) {
     std::lock_guard<std::mutex> lock(g_engineMutex);
     if (g_mode != EngineMode::kNone) {
         LOGE("startJoinGameBluetooth: engine already started (mode=%d)", (int) g_mode);
@@ -726,9 +730,11 @@ Java_com_rm_scorchdroid_NativeBridge_startJoinGameBluetooth(JNIEnv *env, jobject
     }
 
     const char *address = env->GetStringUTFChars(jAddress, nullptr);
+    const char *password = env->GetStringUTFChars(jPassword, nullptr);
     auto *client = new ClientContext();
-    bool connecting = client->connectToServer(address, 0, new NetBridge(transport));
+    bool connecting = client->connectToServer(address, 0, new NetBridge(transport), password);
     LOGI("ClientContext::connectToServer(%s, bluetooth) -> %d", address, connecting);
+    env->ReleaseStringUTFChars(jPassword, password);
     env->ReleaseStringUTFChars(jAddress, address);
 
     if (!connecting) {
@@ -764,6 +770,15 @@ Java_com_rm_scorchdroid_NativeBridge_getClientFailureReason(JNIEnv *env, jobject
         }
     }
     return env->NewStringUTF(reason.c_str());
+}
+
+// Whether a failed join failed on the server's password - see
+// ClientContext::PasswordProblem (0 none, 1 needs one, 2 wrong one).
+extern "C" JNIEXPORT jint JNICALL
+Java_com_rm_scorchdroid_NativeBridge_getClientPasswordProblem(JNIEnv *env, jobject /* this */) {
+    std::lock_guard<std::mutex> lock(g_engineMutex);
+    if (g_mode != EngineMode::kClient || !g_clientContext) return 0;
+    return (jint) g_clientContext->getPasswordProblem();
 }
 
 // M5: lets the UI show "Hosting on <local-ip>:<port>" (the local-ip part is

@@ -79,7 +79,7 @@
   resize();
   window.addEventListener('resize', resize);
 
-  const ok = mode.solo ? nb('startLocalGame', 0) : nb('startJoinGameBluetooth', str(mode.url));
+  const ok = mode.solo ? nb('startLocalGame', 0) : nb('startJoinGameBluetooth', str(mode.url), str(''));
   release();
   if (!ok) { status.textContent = 'Could not start the game'; return; }
 

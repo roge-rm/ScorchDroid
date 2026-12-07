@@ -1,0 +1,309 @@
+From: ScorchDroid <noreply@example.com>
+Subject: [PATCH] mod files and admin login retries
+
+Importing a mod checks every read and fails on a short or corrupt buffer,
+including a file size bigger than the bytes left. File and mod names from
+the network have to stay inside the mod folder: no empty name, absolute
+path, backslash, drive or ".." segment. writeModFile no longer writes into
+the name's own string while making folders.
+
+Failed admin logins are counted per IP address on the server as well as
+per connection. After 3 failures an address can't log in for 60 seconds,
+so reconnecting no longer resets the count. Browser players all come from
+127.0.0.1 through the relay and share one count.
+---
+diff --git a/src/common/engine/ModFileEntryLoader.cpp b/src/common/engine/ModFileEntryLoader.cpp
+index 3fb778c..3799e48 100644
+--- a/src/common/engine/ModFileEntryLoader.cpp
++++ b/src/common/engine/ModFileEntryLoader.cpp
+@@ -23,27 +23,59 @@
+ #include <engine/ModFiles.hpp>
+ #include <cstring>
+ 
++bool ModFileEntryLoader::safeFileName(const std::string &fileName)
++{
++	// A relative path inside the mod folder: no absolute path, no drive,
++	// no backslash and no ".." segment.
++	if (fileName.empty()) return false;
++	if (fileName[0] == '/') return false;
++	if (fileName.find('\\') != std::string::npos) return false;
++	if (fileName.find(':') != std::string::npos) return false;
++	if (fileName.find('\0') != std::string::npos) return false;
++
++	std::string::size_type start = 0;
++	for (;;)
++	{
++		std::string::size_type end = fileName.find('/', start);
++		std::string segment = fileName.substr(start,
++			end == std::string::npos ? std::string::npos : end - start);
++		if (segment == "..") return false;
++		if (end == std::string::npos) break;
++		start = end + 1;
++	}
++	return true;
++}
++
++bool ModFileEntryLoader::safeModName(const std::string &modName)
++{
++	// One folder name under the mods folder.
++	if (!safeFileName(modName)) return false;
++	if (modName.find('/') != std::string::npos) return false;
++	if (modName == ".") return false;
++	return true;
++}
++
+ bool ModFileEntryLoader::writeModFile(NetBuffer &buffer, 
+ 	const std::string &fileName, const std::string &modName)
+ {
++	// File and mod names can come from the network
++	if (!safeFileName(fileName) || !safeModName(modName)) return false;
++
+ 	// Check that this file is allowed to be sent
+ 	if (ModFiles::excludeFile(fileName)) return true;
+ 
+ 	// Create any needed directories
+-	char *dir = (char *) fileName.c_str();
+-	while ( ( dir = std::strchr(dir, '/') ) != nullptr )
++	std::string::size_type slash = 0;
++	while ((slash = fileName.find('/', slash)) != std::string::npos)
+ 	{
+-		*dir = '\0';
+-
+ 		std::string needdir = S3D::getSettingsModFile(
+-			S3D::formatStringBuffer( "%s/%s", modName.c_str(), fileName.c_str() )
++			S3D::formatStringBuffer( "%s/%s", modName.c_str(),
++				fileName.substr(0, slash).c_str() )
+ 		);
+ 		if ( ! S3D::dirExists(needdir) )
+ 			S3D::dirMake(needdir);
+ 
+-		*dir = '/';
+-
+-		++dir;
++		++slash;
+ 	}
+ 
+ 	// Write the file 
+@@ -70,6 +102,9 @@ bool ModFileEntryLoader::writeModFile(NetBuffer &buffer,
+ 
+ bool ModFileEntryLoader::removeModFile(const std::string &filename, const std::string &modName)
+ {
++	// File and mod names can come from the network
++	if (!safeFileName(filename) || !safeModName(modName)) return false;
++
+ 	// Check that this file is allowed to be sent
+ 	if (ModFiles::excludeFile(filename)) return true;
+ 
+diff --git a/src/common/engine/ModFileEntryLoader.hpp b/src/common/engine/ModFileEntryLoader.hpp
+index a141b13..3404e35 100644
+--- a/src/common/engine/ModFileEntryLoader.hpp
++++ b/src/common/engine/ModFileEntryLoader.hpp
+@@ -31,6 +31,11 @@ public:
+ 	static bool writeModFile( NetBuffer& buffer, const std::string& file, const std::string& mod );
+ 	static bool removeModFile( const std::string& file, const std::string& mod );
+ 
++	// True for a relative path that stays inside the mod folder.
++	static bool safeFileName( const std::string& file );
++	// True for a single folder name under the mods folder.
++	static bool safeModName( const std::string& mod );
++
+ private:
+ 	ModFileEntryLoader();
+ 	virtual ~ModFileEntryLoader();
+diff --git a/src/common/engine/ModFiles.cpp b/src/common/engine/ModFiles.cpp
+index 82358df..86fc351 100644
+--- a/src/common/engine/ModFiles.cpp
++++ b/src/common/engine/ModFiles.cpp
+@@ -323,14 +323,16 @@ bool ModFiles::importModFiles(std::string &mod, const std::string &fileName)
+ 	{
+ 		tmpBuffer.addDataToBuffer(readBuf, size);
+ 	}
++	bool readError = (ferror(in) != 0);
+ 	fclose(in);
++	if (readError) return false;
+ 	return importModFiles(mod, tmpBuffer);
+ }
+ 
+ bool ModFiles::importModFiles(std::string &mod, NetBuffer &tmpBuffer)
+ {
+ 	// Mod Name
+-	static std::string modName;
++	std::string modName;
+ 	std::string version;
+ 	NetBufferReader tmpReader(tmpBuffer);
+ 	if (!tmpReader.getFromBuffer(version)) return false;
+@@ -349,6 +351,10 @@ bool ModFiles::importModFiles(std::string &mod, NetBuffer &tmpBuffer)
+ 		return false;
+ 	}
+ 
++	// The mod name becomes a folder under the mods folder, so it has to be
++	// one plain folder name.
++	if (!ModFileEntryLoader::safeModName(mod)) return false;
++
+ 	std::string modDir = S3D::getSettingsModFile(mod);
+ 	if (!S3D::dirExists(modDir))
+ 	{
+@@ -362,19 +368,23 @@ bool ModFiles::importModFiles(std::string &mod, NetBuffer &tmpBuffer)
+ 		std::string name;
+ 		if (!tmpReader.getFromBuffer(name)) return false;
+ 		if (0 == strcmp(name.c_str(), "*")) break;
++		if (!ModFileEntryLoader::safeFileName(name)) return false;
+ 
+ 		// File Header
+-		unsigned int uncompressedSize;
+-		unsigned int uncompressedCrc;
+-		tmpReader.getFromBuffer(uncompressedSize);
+-		tmpReader.getFromBuffer(uncompressedCrc);
+-
+-		// File
++		unsigned int uncompressedSize = 0;
++		unsigned int uncompressedCrc = 0;
++		if (!tmpReader.getFromBuffer(uncompressedSize)) return false;
++		if (!tmpReader.getFromBuffer(uncompressedCrc)) return false;
++
++		// File, no bigger than the bytes left in the buffer
++		unsigned int bytesLeft = tmpReader.getBufferSize() - tmpReader.getReadSize();
++		if (uncompressedSize > bytesLeft) return false;
+ 		tmpFileContents.allocate(uncompressedSize);
+ 		tmpFileContents.setBufferUsed(uncompressedSize);
+-		tmpReader.getDataFromBuffer(
+-			tmpFileContents.getBuffer(), 
+-			uncompressedSize);
++		if (uncompressedSize > 0 &&
++			!tmpReader.getDataFromBuffer(
++				tmpFileContents.getBuffer(),
++				(int) uncompressedSize)) return false;
+ 		if (tmpFileContents.getCrc() != uncompressedCrc)
+ 		{
+ 			S3D::dialogMessage("Scorched3D", 
+diff --git a/src/server/server/ServerAdminHandler.cpp b/src/server/server/ServerAdminHandler.cpp
+index c70938c..12f44b0 100644
+--- a/src/server/server/ServerAdminHandler.cpp
++++ b/src/server/server/ServerAdminHandler.cpp
+@@ -38,6 +38,65 @@
+ #include <tank/TankState.hpp>
+ #include <stdlib.h>
+ 
++static const unsigned int LoginFailuresAllowed = 3;
++static const time_t LoginLockoutSeconds = 60;
++static const size_t LoginFailuresMaxEntries = 4096;
++
++std::map<unsigned int, ServerAdminHandler::LoginFailures> ServerAdminHandler::loginFailures_;
++
++bool ServerAdminHandler::loginLockedOut(unsigned int ipAddress, time_t now)
++{
++	std::map<unsigned int, LoginFailures>::iterator itor =
++		loginFailures_.find(ipAddress);
++	if (itor == loginFailures_.end()) return false;
++	if (now - itor->second.last >= LoginLockoutSeconds)
++	{
++		loginFailures_.erase(itor);
++		return false;
++	}
++	return itor->second.count >= LoginFailuresAllowed;
++}
++
++void ServerAdminHandler::loginFailed(unsigned int ipAddress, time_t now)
++{
++	// Drop entries whose 60 seconds have passed, then the oldest ones if
++	// there are still too many, so the map can't grow without bound.
++	std::map<unsigned int, LoginFailures>::iterator itor;
++	for (itor = loginFailures_.begin(); itor != loginFailures_.end();)
++	{
++		if (now - itor->second.last >= LoginLockoutSeconds) loginFailures_.erase(itor++);
++		else ++itor;
++	}
++	while (loginFailures_.size() >= LoginFailuresMaxEntries &&
++		loginFailures_.find(ipAddress) == loginFailures_.end())
++	{
++		std::map<unsigned int, LoginFailures>::iterator oldest = loginFailures_.begin();
++		for (itor = loginFailures_.begin(); itor != loginFailures_.end(); ++itor)
++		{
++			if (itor->second.last < oldest->second.last) oldest = itor;
++		}
++		loginFailures_.erase(oldest);
++	}
++
++	std::map<unsigned int, LoginFailures>::iterator found =
++		loginFailures_.find(ipAddress);
++	if (found == loginFailures_.end())
++	{
++		LoginFailures failures = { 1, now };
++		loginFailures_[ipAddress] = failures;
++	}
++	else
++	{
++		found->second.count++;
++		found->second.last = now;
++	}
++}
++
++void ServerAdminHandler::clearLoginFailures()
++{
++	loginFailures_.clear();
++}
++
+ ServerAdminHandler::ServerAdminHandler(ComsMessageHandler &comsMessageHandler)
+ {
+ 	comsMessageHandler.addHandler(
+@@ -72,10 +131,15 @@ bool ServerAdminHandler::processMessage(
+ 		message.getType() == ComsAdminMessage::AdminLoginLocal)
+ 	{	
+ 		unsigned int sid = message.getSid();
++		// An address with 3 failed logins in the last 60 seconds is refused
++		// without its password being checked.
++		time_t now = time(0);
++		bool lockedOut = !adminSession &&
++			loginLockedOut(netMessage.getIpAddress(), now);
+ 		if (adminSession ||
+-			(sid = ScorchedServer::instance()->getServerAdminSessions().
++			(!lockedOut && (sid = ScorchedServer::instance()->getServerAdminSessions().
+ 				login(message.getParam1(), message.getParam2(),
+-				NetInterface::getIpName(netMessage.getIpAddress()))) != 0)
++				NetInterface::getIpName(netMessage.getIpAddress()))) != 0))
+ 		{
+ 			adminSession =
+ 				ScorchedServer::instance()->getServerAdminSessions().getSession(sid);
+@@ -104,6 +168,8 @@ bool ServerAdminHandler::processMessage(
+ 		{
+ 			// Failed local logins count too, so a password can't be guessed forever.
+ 			{
++				if (!lockedOut) loginFailed(netMessage.getIpAddress(), now);
++
+ 				destinationInfo->setAdminTries(
+ 					destinationInfo->getAdminTries() + 1);
+ 				
+diff --git a/src/server/server/ServerAdminHandler.hpp b/src/server/server/ServerAdminHandler.hpp
+index 0f67ce6..ceeb807 100644
+--- a/src/server/server/ServerAdminHandler.hpp
++++ b/src/server/server/ServerAdminHandler.hpp
+@@ -22,6 +22,8 @@
+ #define __INCLUDE_ServerAdminHandler_hpp_INCLUDE__
+ 
+ #include <coms/ComsMessageHandler.hpp>
++#include <map>
++#include <time.h>
+ 
+ class ServerAdminHandler : public ComsMessageHandlerI
+ {
+@@ -31,6 +33,20 @@ public:
+ 
+ 	// Inherited from ComsMessageHandlerI
+ 	virtual bool processMessage( NetMessage& message, const char* messageType, NetBufferReader& reader );
++
++	// Failed admin logins per IP address, kept across connections. After
++	// 3 failures an address can't log in for 60 seconds. now is in seconds.
++	static bool loginLockedOut( unsigned int ipAddress, time_t now );
++	static void loginFailed( unsigned int ipAddress, time_t now );
++	static void clearLoginFailures();
++
++private:
++	struct LoginFailures
++	{
++		unsigned int count;
++		time_t last;
++	};
++	static std::map<unsigned int, LoginFailures> loginFailures_;
+ };
+ 
+ #endif  // __INCLUDE_ServerAdminHandler_hpp_INCLUDE__

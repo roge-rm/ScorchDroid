@@ -50,6 +50,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 
 /**
  * M4 dialog conversion: every modal in the game (host/join choice, tutorial,
@@ -116,6 +119,13 @@ sealed class HudDialog {
 
     data class ManualAddress(
         val onConnect: (String) -> Unit,
+        val onCancel: () -> Unit,
+    ) : HudDialog()
+
+    /** A server's password, asked for before joining it. [wrong] when the last one was refused. */
+    data class Password(
+        val wrong: Boolean,
+        val onJoin: (String) -> Unit,
         val onCancel: () -> Unit,
     ) : HudDialog()
 
@@ -442,6 +452,36 @@ fun HudDialogHost(dialog: HudDialog) {
                     }
                 },
                 confirmButton = { TextButton(onClick = { dialog.onConnect(text) }) { Text("Connect") } },
+                dismissButton = { TextButton(onClick = dialog.onCancel) { Text("Cancel") } },
+            )
+        }
+
+        is HudDialog.Password -> {
+            var text by remember(dialog) { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = {},
+                title = { Text("Password") },
+                text = {
+                    Column {
+                        OutlinedTextField(
+                            value = text,
+                            onValueChange = { text = it },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            isError = dialog.wrong,
+                        )
+                        if (dialog.wrong) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                "Wrong password",
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { dialog.onJoin(text) }) { Text("Join") } },
                 dismissButton = { TextButton(onClick = dialog.onCancel) { Text("Cancel") } },
             )
         }

@@ -315,7 +315,15 @@ class MainActivity : AppCompatActivity() {
                 showPing = true,
                 actionLabel = "Join",
                 onAction = { s ->
-                    joinGame(false, LanDiscovery.FoundGame(name = s.name, host = s.host, port = s.port))
+                    val target = LanDiscovery.FoundGame(name = s.name, host = s.host, port = s.port)
+                    if (s.locked) {
+                        browserJob?.cancel()
+                        askJoinPassword(false, AppScreen.SERVER_BROWSER) { password ->
+                            joinGame(false, target, password, AppScreen.SERVER_BROWSER)
+                        }
+                    } else {
+                        joinGame(false, target, backTo = AppScreen.SERVER_BROWSER)
+                    }
                 },
                 onRefresh = { loadServerBrowser() },
                 onBack = {
@@ -453,8 +461,14 @@ class MainActivity : AppCompatActivity() {
          */
         override fun startJoinFlow(overBluetooth: Boolean) = joinGame(overBluetooth, null)
 
-        // [preset] is a server already picked, which skips the search.
-        private fun joinGame(overBluetooth: Boolean, preset: LanDiscovery.FoundGame?) {
+        // [preset] is a server already picked, which skips the search. A join
+        // refused for its password asks for one and comes back here with it.
+        private fun joinGame(
+            overBluetooth: Boolean,
+            preset: LanDiscovery.FoundGame?,
+            password: String = "",
+            backTo: AppScreen = AppScreen.MULTIPLAYER,
+        ) {
             if (gameJob != null) return
             browserJob?.cancel()
             appScreen = AppScreen.JOINING
@@ -470,6 +484,7 @@ class MainActivity : AppCompatActivity() {
                     appScreen = AppScreen.MULTIPLAYER
                     return@launch
                 }
+                val retry = { newPassword: String -> joinGame(overBluetooth, target, newPassword, backTo) }
 
                 // A Wi-Fi Direct pick is not an address yet. Forming the group
                 // takes several seconds and puts an invitation prompt on the
@@ -487,7 +502,7 @@ class MainActivity : AppCompatActivity() {
                             "Accept the pairing request on both devices if it pops up."
                         }
                     val connecting = withContext(Dispatchers.Default) {
-                        NativeBridge.startJoinGameBluetooth(target.bluetoothAddress)
+                        NativeBridge.startJoinGameBluetooth(target.bluetoothAddress, password)
                     }
                     if (!connecting) {
                         hudState.statusText =
@@ -499,7 +514,7 @@ class MainActivity : AppCompatActivity() {
                     // nothing different about a joined client from here on,
                     // whatever carried it.
                     showJoinedGame()
-                    awaitJoinAndPlay()
+                    awaitJoinAndPlay(retry, backTo)
                     return@launch
                 }
 
@@ -529,7 +544,7 @@ class MainActivity : AppCompatActivity() {
 
                 hudState.statusText = "Connecting to $host:${target.port}..."
                 val connecting = withContext(Dispatchers.Default) {
-                    NativeBridge.startJoinGame(host, target.port)
+                    NativeBridge.startJoinGame(host, target.port, password)
                 }
                 if (!connecting) {
                     hudState.statusText =
@@ -540,7 +555,7 @@ class MainActivity : AppCompatActivity() {
                 // Connected, so there is now a game to draw. A joined client is
                 // never the host, so the admin button stays away.
                 showJoinedGame()
-                awaitJoinAndPlay()
+                awaitJoinAndPlay(retry, backTo)
             }
         }
 

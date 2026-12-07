@@ -23,10 +23,11 @@ actual object NativeBridge {
     actual external fun getMyStatusLabel(): String
     actual external fun isHostingOnNetwork(): Boolean
     actual external fun getServerPort(): Int
-    actual external fun startJoinGame(host: String, port: Int): Boolean
-    actual external fun startJoinGameBluetooth(address: String): Boolean
+    actual external fun startJoinGame(host: String, port: Int, password: String): Boolean
+    actual external fun startJoinGameBluetooth(address: String, password: String): Boolean
     actual external fun getClientJoinState(): Int
     actual external fun getClientFailureReason(): String
+    actual external fun getClientPasswordProblem(): Int
     actual external fun useDefense(accessoryId: Int, change: Int): Boolean
     actual external fun startLoadedGame(name: String, overBluetooth: Boolean): Boolean
     actual external fun deleteSavedGame(name: String): Boolean

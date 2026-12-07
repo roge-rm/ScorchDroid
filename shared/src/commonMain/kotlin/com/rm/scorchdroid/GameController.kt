@@ -728,6 +728,12 @@ abstract class GameController(
     protected fun quitToMenu() {
         gameJob?.cancel()
         gameJob = null
+        tearDownGame()
+        appScreen = AppScreen.MENU
+    }
+
+    // Everything [quitToMenu] does except stopping the job and leaving the screen.
+    private fun tearDownGame() {
         NativeBridge.stopGame()
         // M21: the landscape is gone, and so is its atmosphere. Cleared as
         // well as stopped, so the next game reloads rather than assuming the
@@ -751,7 +757,6 @@ abstract class GameController(
         lastChatVersion = 0
         lastChatLineId = 0
         stopNetworkAdvertising()
-        appScreen = AppScreen.MENU
     }
 
     protected suspend fun CoroutineScope.startAsHost() {
@@ -792,7 +797,14 @@ abstract class GameController(
      * connecting half (startJoinFlow) because only this part belongs on the
      * game screen.
      */
-    protected suspend fun CoroutineScope.awaitJoinAndPlay() {
+    /**
+     * [retry] joins the same server again with a password, for when this one
+     * fails on it; Cancel in the password dialog goes back to [backTo].
+     */
+    protected suspend fun CoroutineScope.awaitJoinAndPlay(
+        retry: ((password: String) -> Unit)? = null,
+        backTo: AppScreen = AppScreen.MULTIPLAYER,
+    ) {
         // The handshake itself (connect -> auth -> mod-check -> load-level,
         // see ClientContext.hpp) only advances as tickEngine() pumps the
         // network, same as everything else - so this loop has to run
@@ -802,6 +814,14 @@ abstract class GameController(
             val state = withContext(Dispatchers.Default) { NativeBridge.getClientJoinState() }
             if (state == ClientJoinState.JOINED) break
             if (state == ClientJoinState.FAILED) {
+                val problem = withContext(Dispatchers.Default) { NativeBridge.getClientPasswordProblem() }
+                if (problem != ClientPasswordProblem.NONE && retry != null) {
+                    // This job ends here, so it's cleared rather than cancelled.
+                    gameJob = null
+                    tearDownGame()
+                    askJoinPassword(problem == ClientPasswordProblem.WRONG, backTo, retry)
+                    return
+                }
                 val reason = withContext(Dispatchers.Default) { NativeBridge.getClientFailureReason() }
                 hudState.statusText = "Join failed: $reason"
                 return
@@ -2328,6 +2348,26 @@ abstract class GameController(
     private fun showGameSurface() {
         attachGameSurface()
         surfaceAttached = true
+    }
+
+    /**
+     * Asks for a server's password on the joining screen, then hands it to
+     * [onJoin]. Cancel goes back to [backTo]. The password isn't kept.
+     */
+    protected fun askJoinPassword(wrong: Boolean, backTo: AppScreen, onJoin: (String) -> Unit) {
+        appScreen = AppScreen.JOINING
+        hudState.statusText = "This server needs a password"
+        hudState.dialog = HudDialog.Password(
+            wrong = wrong,
+            onJoin = { password ->
+                hudState.dialog = HudDialog.None
+                onJoin(password)
+            },
+            onCancel = {
+                hudState.dialog = HudDialog.None
+                appScreen = backTo
+            },
+        )
     }
 
     /** The joining half of [showGameSurface], for a platform's join flow. */

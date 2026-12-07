@@ -50,6 +50,9 @@
 #include <common/DefinesScorched.hpp>
 #include <engine/ModFiles.hpp>
 #include <engine/ModFileEntry.hpp>
+#include <engine/ModFileEntryLoader.hpp>
+#include <server/ServerAdminHandler.hpp>
+#include <coms/ComsAdminMessage.hpp>
 #include <server/ServerState.hpp>
 #include <server/ServerFileServer.hpp>
 #include <server/ServerChannelManager.hpp>
@@ -111,6 +114,8 @@
 #include <landscapedef/LandscapeDefinitions.hpp>
 #include <common/OptionsGame.hpp>
 #include <ClientContext.hpp>
+#include <coms/ComsConnectAuthMessage.hpp>
+#include <coms/ComsConnectRejectMessage.hpp>
 #include <ClientSync.hpp>
 #include <coms/ComsSimulateMessage.hpp>
 #include <coms/ComsTankChangeMessage.hpp>
@@ -5557,6 +5562,319 @@ static void testMalformedMessages()
 	}
 }
 
+// Mod files and admin logins from hostile senders (patch 0030).
+static void testModFilesAndAdminRetries()
+{
+	printf("mod files and admin login retries:\n");
+
+	// Mod file names that would leave the mod folder are refused.
+	{
+		const char *bad[] = { "", "../x", "/x", "\\x", "a\\b", "c:x", "a/../b", "a/..", ".." };
+		bool allRefused = true;
+		for (const char *name : bad)
+		{
+			if (ModFileEntryLoader::safeFileName(name))
+			{
+				printf("    accepted \"%s\"\n", name);
+				allRefused = false;
+			}
+		}
+		check(allRefused, "file names with .., absolute paths, backslashes or drives are refused");
+		check(ModFileEntryLoader::safeFileName("data/accessories.xml") &&
+			ModFileEntryLoader::safeFileName("a..b/c.txt"),
+			"ordinary relative file names are allowed");
+		check(!ModFileEntryLoader::safeModName("a/b") && !ModFileEntryLoader::safeModName("..") &&
+			ModFileEntryLoader::safeModName("hosttestmod"),
+			"a mod name has to be one folder name");
+
+		NetBuffer contents;
+		contents.addDataToBuffer("x", 1);
+		check(!ModFileEntryLoader::writeModFile(contents, "../escaped.txt", "hosttestmod") &&
+			!ModFileEntryLoader::writeModFile(contents, "ok.txt", "../hosttestmod") &&
+			!ModFileEntryLoader::removeModFile("../escaped.txt", "hosttestmod"),
+			"writeModFile and removeModFile refuse unsafe names");
+	}
+
+	// importModFiles: well-formed, then cut short or corrupted.
+	{
+		const char *payload = "<mod/>";
+		NetBuffer file;
+		file.addDataToBuffer(payload, 6);
+		unsigned int crc = file.getCrc();
+
+		auto build = [&](const std::string &mod, const std::string &name,
+			unsigned int size, unsigned int fileCrc, unsigned int dataBytes, bool end)
+		{
+			NetBuffer buffer;
+			buffer.addToBuffer(S3D::ScorchedProtocolVersion);
+			buffer.addToBuffer(mod);
+			buffer.addToBuffer(name);
+			buffer.addToBuffer(size);
+			buffer.addToBuffer(fileCrc);
+			buffer.addDataToBuffer(payload, dataBytes);
+			if (end) buffer.addToBuffer("*");
+			return buffer;
+		};
+
+		ModFiles files;
+		std::string mod;
+		NetBuffer good = build("hosttestmod", "data/good.xml", 6, crc, 6, true);
+		check(files.importModFiles(mod, good) && mod == "hosttestmod" &&
+			S3D::fileExists(S3D::getSettingsModFile("hosttestmod/data/good.xml")),
+			"a well-formed mod imports as before");
+		S3D::removeFile(S3D::getSettingsModFile("hosttestmod/data/good.xml"));
+
+		NetBuffer empty;
+		check(!files.importModFiles(mod, empty), "an empty mod buffer fails");
+
+		bool allFail = true;
+		for (unsigned int cut = 0; cut < good.getBufferUsed(); cut++)
+		{
+			NetBuffer truncated;
+			truncated.addDataToBuffer(good.getBuffer(), cut);
+			if (files.importModFiles(mod, truncated)) allFail = false;
+		}
+		check(allFail, "a mod buffer cut short at any byte fails");
+
+		NetBuffer huge = build("hosttestmod", "data/huge.xml", 0xFFFFFFF0u, crc, 6, true);
+		check(!files.importModFiles(mod, huge), "a file size past the end of the buffer fails");
+
+		NetBuffer badCrc = build("hosttestmod", "data/crc.xml", 6, crc + 1, 6, true);
+		check(!files.importModFiles(mod, badCrc), "a file with the wrong crc fails");
+
+		NetBuffer escape = build("hosttestmod", "../escape.xml", 6, crc, 6, true);
+		check(!files.importModFiles(mod, escape) &&
+			!S3D::fileExists(S3D::getSettingsModFile("escape.xml")),
+			"a file name with .. fails and writes nothing");
+
+		NetBuffer badMod = build("../hosttestmod", "data/good.xml", 6, crc, 6, true);
+		check(!files.importModFiles(mod, badMod), "a mod name with .. fails");
+
+		check(!files.importModFiles(mod, std::string("/nonexistent/hosttestmod.s3m")),
+			"importing a missing file fails");
+	}
+
+	// Admin logins: 3 failures from one address lock it out for 60
+	// seconds, across connections.
+	{
+		ServerAdminHandler::clearLoginFailures();
+		unsigned int ip = 0x0100007f;
+		check(!ServerAdminHandler::loginLockedOut(ip, 1000), "a new address is not locked out");
+		ServerAdminHandler::loginFailed(ip, 1000);
+		ServerAdminHandler::loginFailed(ip, 1001);
+		check(!ServerAdminHandler::loginLockedOut(ip, 1002), "2 failures don't lock an address out");
+		ServerAdminHandler::loginFailed(ip, 1002);
+		check(ServerAdminHandler::loginLockedOut(ip, 1002) &&
+			ServerAdminHandler::loginLockedOut(ip, 1061),
+			"3 failures lock the address out for 60 seconds");
+		check(!ServerAdminHandler::loginLockedOut(ip + 1, 1002), "...and only that address");
+		check(!ServerAdminHandler::loginLockedOut(ip, 1062), "it can try again after 60 seconds");
+		ServerAdminHandler::loginFailed(ip, 1063);
+		check(!ServerAdminHandler::loginLockedOut(ip, 1063), "...with a fresh count");
+
+		for (unsigned int i = 0; i < 10000; i++) ServerAdminHandler::loginFailed(0x0a000000 + i, 2000);
+		for (int i = 0; i < 3; i++) ServerAdminHandler::loginFailed(0x0b000001, 2000);
+		check(ServerAdminHandler::loginLockedOut(0x0b000001, 2000),
+			"many addresses failing don't stop a new one being counted");
+		ServerAdminHandler::clearLoginFailures();
+	}
+
+	// The same through the message handler, with a real password.
+	{
+		ScorchedServer *server = ScorchedServer::instance();
+		ServerAdminSessions &sessions = server->getServerAdminSessions();
+		std::list<ServerAdminSessions::Credential> savedCreds;
+		sessions.getAllCredentials(savedCreds);
+		std::list<ServerAdminSessions::Credential> creds = savedCreds;
+		ServerAdminSessions::Credential cred;
+		cred.username = "lockouttest";
+		cred.password = "right";
+		creds.push_back(cred);
+		sessions.setAllCredentials(creds);
+
+		ComsMessageHandler scratchHandler;
+		ServerAdminHandler handler(scratchHandler);
+		unsigned int ip = 0x0200007f;
+		auto login = [&](unsigned int destinationId, const char *password)
+		{
+			ComsAdminMessage message(0, ComsAdminMessage::AdminLogin, "lockouttest", password);
+			NetBuffer buffer;
+			message.writeMessage(buffer);
+			NetBufferReader reader(buffer);
+			NetMessage *netMessage = NetMessagePool::instance()->getFromPool(
+				NetMessage::BufferMessage, destinationId, ip, 0, 0);
+			handler.processMessage(*netMessage, "ComsAdminMessage", reader);
+			NetMessagePool::instance()->addToPool(netMessage);
+			ServerDestination *destination =
+				server->getServerDestinations().getDestination(destinationId);
+			return destination && destination->getAdmin();
+		};
+
+		// Replies to destination 0 are dropped, so it can stand in for both
+		// connections, its own count reset in between.
+		const unsigned int destinationId = 0;
+		bool added = false;
+		if (!server->getServerDestinations().getDestination(destinationId))
+		{
+			server->getServerDestinations().addDestination(destinationId, ip);
+			added = true;
+		}
+		ServerDestination *destination =
+			server->getServerDestinations().getDestination(destinationId);
+		if (destination)
+		{
+			bool wasAdmin = destination->getAdmin();
+			int hadTries = destination->getAdminTries();
+			destination->setAdminTries(0);
+
+			bool anyAdmin = false;
+			for (int i = 0; i < 3; i++) anyAdmin |= login(destinationId, "wrong");
+			check(!anyAdmin, "3 wrong admin passwords are refused");
+
+			destination->setAdminTries(0);
+			check(!login(destinationId, "right"),
+				"the right password from the same address on a new connection is refused while locked out");
+			// A successful login goes on to the channel manager, which knows
+			// nothing of destination 0, so check the password and the lockout
+			// directly.
+			ServerAdminHandler::clearLoginFailures();
+			unsigned int sid = sessions.login("lockouttest", "right", "127.0.0.2");
+			check(!ServerAdminHandler::loginLockedOut(ip, time(0)) && sid != 0,
+				"the right password works once the lockout has passed");
+			if (sid) sessions.logout(sid);
+
+			destination->setAdmin(wasAdmin);
+			destination->setAdminTries(hadTries);
+		}
+		if (added) server->getServerDestinations().removeDestination(destinationId);
+
+		sessions.setAllCredentials(savedCreds);
+		ServerAdminHandler::clearLoginFailures();
+	}
+}
+
+// A NetInterface that keeps what the client sends, for driving ClientContext's
+// handshake by hand.
+class RecordingNet : public NetInterface
+{
+public:
+	std::vector<NetBuffer *> sent;
+	~RecordingNet() override { for (NetBuffer *b : sent) delete b; }
+	bool started() override { return true; }
+	bool connect(const char *, int) override { return true; }
+	bool start(int) override { return false; }
+	void stop() override {}
+	int processMessages() override { return 0; }
+	void setMessageHandler(NetMessageHandlerI *) override {}
+	void disconnectAllClients() override {}
+	void disconnectClient(unsigned int) override {}
+	void disconnectClient(NetBuffer &, unsigned int) override {}
+	void sendMessageServer(NetBuffer &buffer, unsigned int) override
+	{
+		NetBuffer *copy = new NetBuffer();
+		copy->addDataToBuffer(buffer.getBuffer(), buffer.getBufferUsed());
+		sent.push_back(copy);
+	}
+	void sendMessageDest(NetBuffer &, unsigned int, unsigned int) override {}
+};
+
+// NetMessage's constructor is for its pool; the handshake only needs one to pass along.
+struct TestNetMessage : NetMessage {};
+
+// Feeds one server message straight to the client's handler.
+static void deliverToClient(ClientContext &client, ComsMessage &message)
+{
+	NetBuffer buffer;
+	message.writeMessage(buffer);
+	NetBufferReader reader(buffer);
+	TestNetMessage netMessage;
+	client.processMessage(netMessage, message.getComsMessageType().getName().c_str(), reader);
+}
+
+// Joins as far as the auth challenge with [password], against a server whose
+// challenge says "required" or not. Returns the net so the caller can look at
+// what was sent.
+static RecordingNet *joinToChallenge(ClientContext &client, const char *password, bool required)
+{
+	RecordingNet *net = new RecordingNet();
+	client.connectToServer("test", 0, net, password);
+	TestNetMessage connected;
+	client.clientConnected(connected);
+	ComsConnectAuthMessage challenge;
+	if (required) challenge.setPassword("required");
+	deliverToClient(client, challenge);
+	return net;
+}
+
+// Reads the password from a sent auth reply; false if [buffer] isn't one.
+static bool sentAuthPassword(NetBuffer *buffer, std::string &password)
+{
+	NetBufferReader reader(*buffer);
+	unsigned char id = 0;
+	if (!reader.getFromBuffer(id) || id != ComsConnectAuthMessage::ComsConnectAuthMessageType.getId()) return false;
+	ComsConnectAuthMessage reply;
+	if (!reply.readMessage(reader)) return false;
+	password = reply.getPassword();
+	return true;
+}
+
+// Run as its own process (--join-password): no server lives in it.
+static int testJoinPassword()
+{
+	printf("join password:\n");
+	std::string password;
+
+	{
+		ClientContext client;
+		RecordingNet *net = joinToChallenge(client, "", true);
+		check(client.getState() == ClientContext::sFailed &&
+			client.getPasswordProblem() == ClientContext::pNeeded,
+			"no password against a locked server fails as needs-password");
+		check(net->sent.size() == 1 && !sentAuthPassword(net->sent.back(), password),
+			"and sends no auth reply");
+	}
+	{
+		ClientContext client;
+		RecordingNet *net = joinToChallenge(client, "secret", true);
+		bool sent = net->sent.size() == 2 && sentAuthPassword(net->sent.back(), password);
+		check(sent && password == "secret" && client.getState() == ClientContext::sWaitingConnectAccept,
+			"with a password, the auth reply carries it");
+
+		ComsConnectRejectMessage reject(
+			"--------------------------------------------------\n"
+			"This server is running a password protected game.\n"
+			"Your supplied password does not match.\n"
+			"Connection failed.\n"
+			"--------------------------------------------------");
+		deliverToClient(client, reject);
+		check(client.getState() == ClientContext::sFailed &&
+			client.getPasswordProblem() == ClientContext::pWrong,
+			"the server's password rejection fails as wrong-password");
+	}
+	{
+		ClientContext client;
+		RecordingNet *net = joinToChallenge(client, "secret", false);
+		ComsConnectRejectMessage reject("Server is full");
+		deliverToClient(client, reject);
+		check(client.getState() == ClientContext::sFailed &&
+			client.getPasswordProblem() == ClientContext::pNone &&
+			client.getFailureReason() == "Server is full",
+			"any other rejection keeps its own reason");
+		(void) net;
+	}
+	{
+		ClientContext client;
+		RecordingNet *net = joinToChallenge(client, "", false);
+		bool sent = net->sent.size() == 2 && sentAuthPassword(net->sent.back(), password);
+		check(sent && password.empty() && client.getPasswordProblem() == ClientContext::pNone,
+			"an open server gets an empty password as before");
+	}
+
+	printf("\n%s (%d failure%s)\n", failures == 0 ? "ALL TESTS PASSED" : "TESTS FAILED",
+		failures, failures == 1 ? "" : "s");
+	return failures == 0 ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
 	// Upstream's own generic main() bootstrap (common/main.hpp) does this
@@ -5595,6 +5913,12 @@ int main(int argc, char **argv)
 	}
 	setenv("HOME", "/tmp/scorchdroid-host-tests-home", 1);
 	S3D::setSettingsDir("scorchdroid-host-tests");
+
+	// Only the join-password checks, in a process with no server in it.
+	if (argc == 2 && 0 == strcmp(argv[1], "--join-password"))
+	{
+		return testJoinPassword();
+	}
 
 	testPlanLineStore();
 	testFixedPointMath();
@@ -5635,6 +5959,7 @@ int main(int argc, char **argv)
 	testParticleTextures();
 	testLoadGame();
 	testMalformedMessages();
+	testModFilesAndAdminRetries();
 
 	printf("\n%s (%d failure%s)\n", failures == 0 ? "ALL TESTS PASSED" : "TESTS FAILED",
 		failures, failures == 1 ? "" : "s");

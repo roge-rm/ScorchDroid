@@ -62,7 +62,9 @@ public:
 	// used. `host` means whatever that interface says it means: an IP
 	// address for TCP, a device address for a bridge, and the port is
 	// ignored by transports that have no such thing.
-	bool connectToServer( const char* host, int port, NetInterface* netInterface = nullptr );
+	// `password` goes in the auth reply; empty for a server without one.
+	bool connectToServer( const char* host, int port, NetInterface* netInterface = nullptr,
+		const char* password = "" );
 
 	// Call every frame: pumps the network (advancing the handshake state
 	// machine as replies arrive) and, once sJoined, simulates.
@@ -70,6 +72,16 @@ public:
 
 	State              getState() { return state_; }
 	const std::string& getFailureReason() { return failureReason_; }
+
+	// Why a failed join failed, when it was the server's password: the
+	// server asked for one and none was given, or the one given was wrong.
+	enum PasswordProblem
+	{
+		pNone,
+		pNeeded,
+		pWrong
+	};
+	PasswordProblem getPasswordProblem() { return passwordProblem_; }
 
 	// The destinationId the host assigned us in ComsConnectAcceptMessage -
 	// mirrors kHumanDestinationId's role in engine_jni.cpp's server-mode
@@ -153,6 +165,8 @@ private:
 	ClientSync*  clientSync_;
 	State        state_;
 	std::string  failureReason_;
+	std::string  password_;
+	PasswordProblem passwordProblem_ = pNone;
 	unsigned int myDestinationId_ = 0;
 	bool         tankChangeSent_ = false;
 };

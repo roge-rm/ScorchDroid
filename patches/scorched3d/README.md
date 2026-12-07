@@ -11,8 +11,8 @@ Patches fall into three kinds, and it is worth knowing which you are adding:
 
 - **Portability** (0001-0005): make upstream code compile and run without
   SDL, without a desktop toolchain, and without a desktop process lifecycle.
-- **Correctness** (0007, 0028, 0029): real upstream bugs, 0007 one this
-  port is the first configuration to hit, 0028 and 0029 hostile network
+- **Correctness** (0007, 0028-0030): real upstream bugs, 0007 one this
+  port is the first configuration to hit, 0028-0030 hostile network
   input.
 - **Hooks and visibility** (0006, 0008-0010): upstream guards
   presentation-layer work behind `#ifndef S3D_SERVER`, and this port is a
@@ -77,6 +77,13 @@ work in a new file under `porting/` rather than in the submodule.
   longer gets full admin without a password, since the browser relay on a
   dedicated server connects from there, and failed local logins count
   towards the kick. Nothing in the port used the shortcut.
+- `0030-mod-files-and-admin-retries.patch` - importing a mod fails on a
+  short or corrupt buffer, and mod file and mod names from the network
+  can't leave the mod folder (no absolute path, backslash, drive or ".."),
+  ready for when mod download is turned on. Failed admin logins are also
+  counted per IP address, so after 3 an address waits 60 seconds even if it
+  reconnects; browser players share 127.0.0.1 and so share the wait.
+  Covered by host-tests' `testModFilesAndAdminRetries`.
 
 ## Hooks and visibility
 

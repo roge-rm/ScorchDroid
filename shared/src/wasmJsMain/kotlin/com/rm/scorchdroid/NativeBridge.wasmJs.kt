@@ -52,17 +52,20 @@ private fun raw_isHostingOnNetwork(env: Int): Int =
 private fun raw_getServerPort(env: Int): Int =
     js("globalThis.sd._Java_com_rm_scorchdroid_NativeBridge_getServerPort(env, 0)")
 
-private fun raw_startJoinGame(env: Int, host: Int, port: Int): Int =
-    js("globalThis.sd._Java_com_rm_scorchdroid_NativeBridge_startJoinGame(env, 0, host, port)")
+private fun raw_startJoinGame(env: Int, host: Int, port: Int, password: Int): Int =
+    js("globalThis.sd._Java_com_rm_scorchdroid_NativeBridge_startJoinGame(env, 0, host, port, password)")
 
-private fun raw_startJoinGameBluetooth(env: Int, address: Int): Int =
-    js("globalThis.sd._Java_com_rm_scorchdroid_NativeBridge_startJoinGameBluetooth(env, 0, address)")
+private fun raw_startJoinGameBluetooth(env: Int, address: Int, password: Int): Int =
+    js("globalThis.sd._Java_com_rm_scorchdroid_NativeBridge_startJoinGameBluetooth(env, 0, address, password)")
 
 private fun raw_getClientJoinState(env: Int): Int =
     js("globalThis.sd._Java_com_rm_scorchdroid_NativeBridge_getClientJoinState(env, 0)")
 
 private fun raw_getClientFailureReason(env: Int): Int =
     js("globalThis.sd._Java_com_rm_scorchdroid_NativeBridge_getClientFailureReason(env, 0)")
+
+private fun raw_getClientPasswordProblem(env: Int): Int =
+    js("globalThis.sd._Java_com_rm_scorchdroid_NativeBridge_getClientPasswordProblem(env, 0)")
 
 private fun raw_useDefense(env: Int, accessoryId: Int, change: Int): Int =
     js("globalThis.sd._Java_com_rm_scorchdroid_NativeBridge_useDefense(env, 0, accessoryId, change)")
@@ -363,13 +366,13 @@ actual object NativeBridge {
         Jni.release()
         return result
     }
-    actual fun startJoinGame(host: String, port: Int): Boolean {
-        val result = (raw_startJoinGame(Jni.env, Jni.string(host), port) != 0)
+    actual fun startJoinGame(host: String, port: Int, password: String): Boolean {
+        val result = (raw_startJoinGame(Jni.env, Jni.string(host), port, Jni.string(password)) != 0)
         Jni.release()
         return result
     }
-    actual fun startJoinGameBluetooth(address: String): Boolean {
-        val result = (raw_startJoinGameBluetooth(Jni.env, Jni.string(address)) != 0)
+    actual fun startJoinGameBluetooth(address: String, password: String): Boolean {
+        val result = (raw_startJoinGameBluetooth(Jni.env, Jni.string(address), Jni.string(password)) != 0)
         Jni.release()
         return result
     }
@@ -380,6 +383,11 @@ actual object NativeBridge {
     }
     actual fun getClientFailureReason(): String {
         val result = Jni.readString(raw_getClientFailureReason(Jni.env))
+        Jni.release()
+        return result
+    }
+    actual fun getClientPasswordProblem(): Int {
+        val result = raw_getClientPasswordProblem(Jni.env)
         Jni.release()
         return result
     }

@@ -110,7 +110,7 @@ expect object NativeBridge {
      * opens the socket and starts the handshake; poll [getClientJoinState]
      * to see how it's progressing.
      */
-    fun startJoinGame(host: String, port: Int): Boolean
+    fun startJoinGame(host: String, port: Int, password: String = ""): Boolean
 
     /**
      * The same join over Bluetooth RFCOMM, where [address] is a Bluetooth
@@ -118,7 +118,7 @@ expect object NativeBridge {
      * [getClientJoinState] exactly as for [startJoinGame] - everything after
      * the connect is the same engine code.
      */
-    fun startJoinGameBluetooth(address: String): Boolean
+    fun startJoinGameBluetooth(address: String, password: String = ""): Boolean
 
     /**
      * M5 Phase 2: the joining client's handshake progress - one of
@@ -131,6 +131,12 @@ expect object NativeBridge {
 
     /** M5 Phase 2: why the join failed - only meaningful once [getClientJoinState] reports failed (6). */
     fun getClientFailureReason(): String
+
+    /**
+     * Whether a failed join failed on the server's password, one of
+     * [ClientPasswordProblem]'s values.
+     */
+    fun getClientPasswordProblem(): Int
 
     /**
      * M6 parity: activates a defence accessory for "my tank" - see
@@ -664,6 +670,13 @@ object ClientJoinState {
     const val WAITING_LOAD_LEVEL = 4
     const val JOINED = 5
     const val FAILED = 6
+}
+
+/** [NativeBridge.getClientPasswordProblem]'s values, ClientContext::PasswordProblem. */
+object ClientPasswordProblem {
+    const val NONE = 0
+    const val NEEDED = 1
+    const val WRONG = 2
 }
 
 /**

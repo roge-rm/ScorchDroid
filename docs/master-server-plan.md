@@ -106,11 +106,12 @@ Live on play.hunke.ws since 2026-12-06 (see server-directory/README.md).
 The client is a Browse Servers screen with game stats, not rows in the
 Join dialog.
 
-Still open: the client always sends an empty join password
-(`ClientContext.cpp:253`), so locked servers can't be joined from the port
-yet, on the LAN or from the list. `ModFiles::importModFiles` ignores read errors (fix before any
-mod download); the 3-try admin kick resets on reconnect; shots aren't
-checked against inventory (upstream rule, left alone).
+Done 2026-12-06 as well: a join password prompt (LAN, Browse Servers, the
+browser build), and patch 0030 (checked mod file reads and names, admin
+login lockout of 60 s per address after 3 failures). Shots aren't checked
+against inventory, an upstream rule, left alone. `ClientFileHandler` (not
+built in the port) still trusts its chunk size; fix it if the upstream
+client is ever built with mod download.
 
 Before release:
 - Reviewer reads the whole diff.
@@ -118,5 +119,7 @@ Before release:
   the browser build's link.
 - The web-admin dashboard's "Public list" line seen in a running container.
 - Desktop 44.3 client still joins a patched dedicated server.
+- Joining a server with a password, right and wrong, from a phone and the
+  browser; Wi-Fi Direct asks the host to accept again after a wrong one.
 - Browse Servers layout on a phone in both orientations and in the browser,
   and the browser's Open tab not blocked as a popup.
