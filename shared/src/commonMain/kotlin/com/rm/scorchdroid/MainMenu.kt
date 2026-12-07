@@ -43,13 +43,13 @@ import androidx.compose.ui.unit.sp
  * choice happened once at launch, and the only way out was to kill it.
  */
 enum class AppScreen {
-    SPLASH, MENU, SINGLE_PLAYER, QUICK_GAME, LOAD_GAME, MULTIPLAYER, SETUP, JOINING, SETTINGS, ABOUT, GAME
+    SPLASH, MENU, SINGLE_PLAYER, QUICK_GAME, LOAD_GAME, MULTIPLAYER, SERVER_BROWSER, SETUP, JOINING, SETTINGS, ABOUT, GAME
 }
 
 /** The palette the menu screens share, so they read as one thing. */
-private val MenuTop = Color(0xFF16213A)
-private val MenuBottom = Color(0xFF2B1B3D)
-private val MenuAccent = Color(0xFFB39DFF)
+internal val MenuTop = Color(0xFF16213A)
+internal val MenuBottom = Color(0xFF2B1B3D)
+internal val MenuAccent = Color(0xFFB39DFF)
 
 @Composable
 private fun MenuBackdrop(content: @Composable () -> Unit) {
@@ -322,6 +322,7 @@ fun MultiplayerScreen(
     loadGameEnabled: Boolean,
     onJoin: () -> Unit,
     onJoinBluetooth: () -> Unit,
+    onBrowse: () -> Unit,
     onBack: () -> Unit,
     bluetoothEnabled: Boolean = true,
     // A browser can only join, so it gets the join button and nothing else.
@@ -333,6 +334,7 @@ fun MultiplayerScreen(
         Spacer(Modifier.height(36.dp))
         if (joinOnly) {
             MenuButton("Join Game", joinSubtitle, onClick = onJoin)
+            MenuButton("Browse Servers", "Public games on the internet", onClick = onBrowse)
             Spacer(Modifier.height(12.dp))
             TextButton(onClick = onBack) { Text("Back", color = MenuAccent) }
             return@MenuBackdrop
@@ -359,6 +361,7 @@ fun MultiplayerScreen(
             onClick = onLoadGame,
         )
         MenuButton("Join Game", joinSubtitle, onClick = onJoin)
+        MenuButton("Browse Servers", "Public games on the internet", onClick = onBrowse)
         // Its own search, not a row in the other one. A Bluetooth scan
         // cannot be narrowed to devices running the game, so it turns up
         // every speaker, headset and car in range - which buried the two

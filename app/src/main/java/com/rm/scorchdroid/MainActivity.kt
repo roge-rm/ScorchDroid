@@ -281,8 +281,47 @@ class MainActivity : AppCompatActivity() {
                 loadGameEnabled = savedGames.isNotEmpty(),
                 onJoin = { startJoinFlow() },
                 onJoinBluetooth = { requireBluetooth { startJoinFlow(overBluetooth = true) } },
+                onBrowse = { openServerBrowser() },
                 onBack = { appScreen = AppScreen.MENU },
                 bluetoothEnabled = BluetoothTransport.isSupported(applicationContext),
+            )
+        }
+
+        private val serverBrowser = ServerBrowserState()
+        private var browserJob: kotlinx.coroutines.Job? = null
+
+        private fun openServerBrowser() {
+            serverBrowser.selectedKey = null
+            appScreen = AppScreen.SERVER_BROWSER
+            loadServerBrowser()
+        }
+
+        private fun loadServerBrowser() {
+            browserJob?.cancel()
+            serverBrowser.start()
+            browserJob = scope.launch {
+                val ok = PublicServerClient.load(
+                    onList = { serverBrowser.setList(it) },
+                    onPing = { s, ms -> serverBrowser.setPing(s, ms) },
+                )
+                if (!ok) serverBrowser.fail()
+            }
+        }
+
+        @Composable
+        override fun ServerBrowserMenu() {
+            ServerBrowserScreen(
+                state = serverBrowser,
+                showPing = true,
+                actionLabel = "Join",
+                onAction = { s ->
+                    joinGame(false, LanDiscovery.FoundGame(name = s.name, host = s.host, port = s.port))
+                },
+                onRefresh = { loadServerBrowser() },
+                onBack = {
+                    browserJob?.cancel()
+                    appScreen = AppScreen.MULTIPLAYER
+                },
             )
         }
 
@@ -412,8 +451,12 @@ class MainActivity : AppCompatActivity() {
          * startGame() - put the discovery dialog on top of the aiming sliders and
          * Fire button of a game that did not exist yet.
          */
-        override fun startJoinFlow(overBluetooth: Boolean) {
+        override fun startJoinFlow(overBluetooth: Boolean) = joinGame(overBluetooth, null)
+
+        // [preset] is a server already picked, which skips the search.
+        private fun joinGame(overBluetooth: Boolean, preset: LanDiscovery.FoundGame?) {
             if (gameJob != null) return
+            browserJob?.cancel()
             appScreen = AppScreen.JOINING
             hudState.statusText = if (overBluetooth) {
                 "Looking for a device to join..."
@@ -421,7 +464,7 @@ class MainActivity : AppCompatActivity() {
                 "Looking for a game..."
             }
             gameJob = scope.launch {
-                val target = pickJoinTarget(overBluetooth)
+                val target = preset ?: pickJoinTarget(overBluetooth)
                 if (target == null) {
                     gameJob = null
                     appScreen = AppScreen.MULTIPLAYER

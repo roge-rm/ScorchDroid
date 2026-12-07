@@ -22,7 +22,11 @@ import com.rm.scorchdroid.HudDialog
 import com.rm.scorchdroid.KeyValueStore
 import com.rm.scorchdroid.MultiplayerScreen
 import com.rm.scorchdroid.NativeBridge
+import com.rm.scorchdroid.PUBLIC_SERVERS_URL
 import com.rm.scorchdroid.PlateText
+import com.rm.scorchdroid.ServerBrowserScreen
+import com.rm.scorchdroid.ServerBrowserState
+import com.rm.scorchdroid.parsePublicServers
 import com.rm.scorchdroid.SoundEffects
 import com.rm.scorchdroid.formatFixed
 import com.rm.scorchdroid.modLabel
@@ -59,6 +63,12 @@ private fun jsServerMod(url: String): Promise<JsAny?> = js(
     "fetch(url, { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null))" +
         ".then((j) => (j && j.mod ? j.mod : null)).catch(() => null)",
 )
+// The public server list's text, or null when it can't be fetched in 5 s.
+private fun jsFetchText(url: String): Promise<JsAny?> = js(
+    "fetch(url, { cache: 'no-cache', signal: AbortSignal.timeout(5000) })" +
+        ".then((r) => (r.ok ? r.text() : null)).catch(() => null)",
+)
+private fun jsOpenTab(url: String): Unit = js("window.open(url, '_blank', 'noopener')")
 // An https page can only open wss://.
 private fun jsPageSecure(): Boolean = js("location.protocol === 'https:'")
 
@@ -143,9 +153,39 @@ class WebController(
             loadGameEnabled = false,
             onJoin = { startJoinFlow() },
             onJoinBluetooth = {},
+            onBrowse = { openServerBrowser() },
             onBack = { appScreen = AppScreen.MENU },
             joinOnly = true,
             joinSubtitle = "Play with others on a ScorchDroid server",
+        )
+    }
+
+    private val serverBrowser = ServerBrowserState()
+
+    private fun openServerBrowser() {
+        serverBrowser.selectedKey = null
+        appScreen = AppScreen.SERVER_BROWSER
+        loadServerBrowser()
+    }
+
+    private fun loadServerBrowser() {
+        serverBrowser.start()
+        scope.launch {
+            val text = runCatching { jsFetchText(PUBLIC_SERVERS_URL).await<JsAny?>()?.toString() }.getOrNull()
+            val parsed = text?.let { runCatching { parsePublicServers(it) }.getOrNull() }
+            if (parsed == null) serverBrowser.fail() else serverBrowser.setList(parsed)
+        }
+    }
+
+    @Composable
+    override fun ServerBrowserMenu() {
+        ServerBrowserScreen(
+            state = serverBrowser,
+            showPing = false,
+            actionLabel = "Open",
+            onAction = { jsOpenTab(it.webUrl()) },
+            onRefresh = { loadServerBrowser() },
+            onBack = { appScreen = AppScreen.MULTIPLAYER },
         )
     }
 

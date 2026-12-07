@@ -2354,6 +2354,10 @@ abstract class GameController(
     @Composable
     protected abstract fun MultiplayerMenu()
 
+    /** The public server browser, reached from the Multiplayer menu. */
+    @Composable
+    protected abstract fun ServerBrowserMenu()
+
     /**
      * What goes under the HUD on the game screen, over the game itself. On a
      * phone that's nothing, since the GL surface takes its own touches; in a
@@ -2434,6 +2438,7 @@ abstract class GameController(
             AppScreen.QUICK_GAME -> appScreen = AppScreen.SINGLE_PLAYER
             AppScreen.LOAD_GAME -> appScreen =
                 if (loadGameForOthers) AppScreen.MULTIPLAYER else AppScreen.SINGLE_PLAYER
+            AppScreen.SERVER_BROWSER -> appScreen = AppScreen.MULTIPLAYER
             else -> appScreen = AppScreen.MENU
         }
     }
@@ -2492,6 +2497,7 @@ abstract class GameController(
                 onBack = { appScreen = AppScreen.SINGLE_PLAYER },
             )
             AppScreen.MULTIPLAYER -> MultiplayerMenu()
+            AppScreen.SERVER_BROWSER -> ServerBrowserMenu()
             AppScreen.SETUP -> GameSetupScreen(
                 title = setupTitle,
                 options = setupOptions,
