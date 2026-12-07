@@ -10,6 +10,7 @@
       <div><dt>Mod</dt><dd>{{ status.mod }}</dd></div>
       <div><dt>Port</dt><dd>{{ status.port }}</dd></div>
       <div><dt>Version</dt><dd>{{ status.gameVersion }} ({{ status.protocolVersion }})</dd></div>
+      <div><dt>Public list</dt><dd>{{ listing }}</dd></div>
       <div><dt>Uptime</dt><dd>{{ (status.uptime // 3600) }}h {{ ((status.uptime % 3600) // 60) }}m</dd></div>
     </div>
   {% else %}

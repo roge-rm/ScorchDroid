@@ -99,6 +99,8 @@ Run a server with a browser admin page for settings, players, chat and logs. Sco
 
 See [dedicated-server/README.md](dedicated-server/README.md) for setup, mods, updates and backups, and [docs/dedicated-server.md](docs/dedicated-server.md) for the control protocol and build details.
 
+To list your server in the Join Game screen for everyone, set `PUBLIC_LISTING=1` in `.env`. It needs a public IP, and the game port and the web port have to be reachable from the internet (`WEB_BIND=127.0.0.1` won't get listed).
+
 ## Requirements
 
 - Android Studio (recent stable) with the NDK, or Gradle with a JDK set up.

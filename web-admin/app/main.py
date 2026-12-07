@@ -19,12 +19,14 @@ from fastapi.templating import Jinja2Templates
 from . import auth, play
 from .control import Control, ControlError, ServerDown
 from .discovery import Advertiser
+from .listing import INTERVAL as LISTING_INTERVAL, Lister
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
 LOG = logging.getLogger("scorchdroid.web")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 control = Control()
+lister = Lister()
 
 # Groups in the order the phone's setup screen shows them, so the two
 # surfaces read the same way round. Anything upstream defines that the
@@ -73,11 +75,26 @@ async def lifespan(app):
                 LOG.warning("discovery refresh failed: %s: %s", type(error).__name__, error)
             await asyncio.sleep(15)
 
+    # Same rules as above: the post is blocking, so it runs in a thread.
+    async def keep_listing():
+        while True:
+            try:
+                status = await asyncio.to_thread(control.status)
+                await asyncio.to_thread(lister.post, status)
+            except ServerDown:
+                pass
+            except Exception as error:
+                LOG.warning("listing refresh failed: %s: %s", type(error).__name__, error)
+            await asyncio.sleep(LISTING_INTERVAL)
+
     task = asyncio.create_task(keep_advertising())
+    listing_task = asyncio.create_task(keep_listing()) if lister.enabled else None
     try:
         yield
     finally:
         task.cancel()
+        if listing_task:
+            listing_task.cancel()
         # Unregistering politely means phones drop the server from their
         # list at once instead of waiting for the record to age out.
         await asyncio.to_thread(advertiser.stop)
@@ -174,7 +191,7 @@ def guard(request, csrf_token, back_to="/"):
 def dashboard(request: Request):
     if not session_of(request):
         return needs_login(request)
-    return render(request, "dashboard.html", status=safe_status())
+    return render(request, "dashboard.html", status=safe_status(), listing=lister.state_text())
 
 
 def safe_status():
@@ -188,7 +205,8 @@ def safe_status():
 def fragment_status(request: Request):
     if not session_of(request):
         return needs_login(request)
-    return render(request, "fragments/status.html", status=safe_status())
+    return render(request, "fragments/status.html", status=safe_status(),
+                  listing=lister.state_text())
 
 
 @app.get("/fragments/players", response_class=HTMLResponse)
@@ -491,6 +509,15 @@ def download_logs(request: Request):
         media_type="text/plain",
         headers={"Content-Disposition": "attachment; filename=scorchdroid-server.log"},
     )
+
+
+# Open on purpose: the directory fetches it from the internet to check this
+# server is the one that registered.
+@app.get("/.well-known/scorchdroid-check", response_class=PlainTextResponse)
+def listing_check():
+    if not lister.code:
+        return PlainTextResponse("", status_code=404)
+    return lister.code
 
 
 @app.get("/healthz", response_class=PlainTextResponse)

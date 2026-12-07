@@ -370,6 +370,7 @@ std::string ControlServer::handleStatus(const std::vector<std::string> &)
 	out.set("turn", server->getOptionsTransient().getCurrentTurnNo());
 	out.set("turns", options.getNoTurns());
 	out.set("mod", options.getMod());
+	out.set("locked", options.getServerPassword()[0] != '\0');
 	out.set("maxPlayers", options.getNoMaxPlayers());
 	out.set("minPlayers", options.getNoMinPlayers());
 	out.set("landscape", server->getLandscapeMaps().getDefinitions().getDefinition().getName());

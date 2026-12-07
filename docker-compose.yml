@@ -63,6 +63,11 @@ services:
       # How many browsers can play at once through the relay at /play/ws.
       PLAY_MAX_CONNECTIONS: "${PLAY_MAX_CONNECTIONS:-32}"
       LAN_DISCOVERY: "${LAN_DISCOVERY:-1}"
+      # Public server list, see .env.example.
+      PUBLIC_LISTING: "${PUBLIC_LISTING:-0}"
+      DIRECTORY_URL: "${DIRECTORY_URL:-https://play.hunke.ws/scorchdroid/servers}"
+      PUBLIC_GAME_PORT: "${PUBLIC_GAME_PORT:-}"
+      PUBLIC_WEB_PORT: "${PUBLIC_WEB_PORT:-}"
       # Set to 1 only when something in front of this terminates TLS -
       # otherwise the session cookie is marked Secure and never comes back.
       HTTPS: "${HTTPS:-0}"

@@ -1,0 +1,21 @@
+[Unit]
+Description=ScorchDroid public server directory
+After=network.target
+
+[Service]
+User=scorchdroid
+Group=scorchdroid
+ExecStart=/usr/bin/python3 -I /srv/scorchdroid/directory.py
+Environment=SCORCHDROID_DIRECTORY_BIND=127.0.0.1
+Environment=SCORCHDROID_DIRECTORY_PORT=27305
+Environment=SCORCHDROID_DIRECTORY_STATE_DIR=/srv/scorchdroid
+Environment="SCORCHDROID_DIRECTORY_NOTIFY=/usr/bin/python3 -I /srv/scorchdroid/notify.py"
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+MemoryMax=100M
+
+[Install]
+WantedBy=multi-user.target
