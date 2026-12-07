@@ -25,6 +25,8 @@ Dan
 - Multiplayer over Wi-Fi, a hotspot, Wi-Fi Direct or Bluetooth, and games are found automatically.
   Wi-Fi Direct and Bluetooth don't need a router or internet, so two phones side by side can play
   anywhere. Single player games don't broadcast anything.
+- Browse Servers lists public servers on the internet with their map, round, players and ping, and
+  joins with a tap. Servers with a password ask for it when you join.
 - Join desktop Scorched3D servers by entering their address under Join Game. Both sides need version 44.3, network version "ew". The host tests check compatibility.
 - In-game chat and a live score table with avatars, tank colours and team totals.
 - Admin controls for the host: kick, ban, mute, slap, take money, kill, start a new game or clear
@@ -61,7 +63,7 @@ page and sideload it.
 
 You can play it in a browser too, at [play.hunke.ws/scorchdroid](https://play.hunke.ws/scorchdroid/).
 It's the same game with the same menus. Play solo against bots, or join a server where browser
-players and phone players end up in the same game.
+players and phone players end up in the same game. Browse Servers lists the public ones.
 
 It has Scorched3D's keyboard controls too, and so does the app if your phone has a keyboard. These are
 the keys it starts with, and you can change any of them in Settings, under Controls:
@@ -99,7 +101,7 @@ Run a server with a browser admin page for settings, players, chat and logs. Sco
 
 See [dedicated-server/README.md](dedicated-server/README.md) for setup, mods, updates and backups, and [docs/dedicated-server.md](docs/dedicated-server.md) for the control protocol and build details.
 
-To list your server in the Join Game screen for everyone, set `PUBLIC_LISTING=1` in `.env`. It needs a public IP, and the game port and the web port have to be reachable from the internet (`WEB_BIND=127.0.0.1` won't get listed).
+To put your server in everyone's Browse Servers list, set `PUBLIC_LISTING=1` in `.env`. It needs a public IP, and the game port and the web port have to be reachable from the internet, so `WEB_BIND=127.0.0.1` or a connection behind CGNAT won't get listed.
 
 ## Requirements
 

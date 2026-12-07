@@ -55,6 +55,8 @@ Set these in `.env` beside `docker-compose.yml`:
 | `WEB_BIND` | `0.0.0.0` | Use `127.0.0.1` for access through an SSH tunnel or local proxy. |
 | `LAN_DISCOVERY` | `1` | Announces the server to phones on the local network. Needs host networking. |
 | `HTTPS` | `0` | Set to `1` when a proxy serves the admin page over HTTPS. This marks its cookie Secure. |
+| `PUBLIC_LISTING` | `0` | Set to `1` to put the server in the game's Browse Servers list. See below. |
+| `PUBLIC_GAME_PORT`, `PUBLIC_WEB_PORT` | `GAME_PORT`, `WEB_PORT` | The ports the internet uses, if a router maps them to different ones. |
 
 Run `docker compose up -d` after changing `.env`. Change rounds, lives, teams, weapons, maps, bots, the game password and other game settings on the admin page under Settings.
 
@@ -67,7 +69,15 @@ curl -O https://raw.githubusercontent.com/roge-rm/ScorchDroid/master/docker-comp
 docker compose -f docker-compose.yml -f docker-compose.bridge.yml up -d --build
 ```
 
-Players then choose Enter address manually. There is no public server list.
+Players then choose Enter address manually, or find it in Browse Servers if it's on the public list.
+
+## Public server list
+
+Set `PUBLIC_LISTING=1` and the server shows up in Browse Servers on every phone and in the browser game, with its map, round, players, bots and ping. The list lives at play.hunke.ws.
+
+The list checks the server before showing it: it fetches a code from the web port and connects to the game port, both at the address the server registered from. So the server needs a public IP, and both ports have to be open to the internet. A server behind CGNAT, or with `WEB_BIND=127.0.0.1`, can't be listed.
+
+The dashboard shows `Public list` as off, waiting for check, listed, or failed with the reason. A server with a game password shows a lock in the list, and players are asked for the password when they join.
 
 ## Browser players
 
